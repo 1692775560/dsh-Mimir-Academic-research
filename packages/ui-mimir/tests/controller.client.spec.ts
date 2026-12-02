@@ -1892,6 +1892,57 @@ describe('ResearchController figure insert', () => {
     expect(controller.getSnapshot().source?.content).toBe('p2 tex')
   })
 
+  it.each(['revert', 'source reload'])('preserves a newer draft while the snapshot %s is pending', async (phase) => {
+    const revert = deferred<RemoteResult<ResearchRevertPaperSnapshotResult>>()
+    const reload = deferred<RemoteResult<ResearchPaperSourceResult>>()
+    let sourceReads = 0
+    const controller = new ResearchController(stubRemote({
+      ...selectReads,
+      getPaperSource: () => {
+        sourceReads += 1
+        return sourceReads === 1 ? Promise.resolve(carried(sourceOk('original', 1000))) : reload.promise
+      },
+      revertPaperSnapshot: () => revert.promise,
+    }))
+    controller.select('p1')
+    await vi.advanceTimersByTimeAsync(0)
+
+    const pending = controller.revertSnapshot('p1', 'snap-1')
+    if (phase === 'revert') controller.edit('new draft')
+    revert.resolve(carried({ ok: true, value: { mtimeMs: 3000 } }))
+    expect(await pending).toBeNull()
+    if (phase === 'source reload') {
+      expect(sourceReads).toBe(2)
+      controller.edit('new draft')
+    }
+    reload.resolve(carried(sourceOk('restored snapshot', 3000)))
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(controller.getSnapshot().source).toMatchObject({
+      content: 'new draft', saveState: 'dirty', mtimeMs: 1000,
+    })
+    controller.dispose()
+  })
+
+  it('does not request a snapshot revert when the editor has an unsaved draft', async () => {
+    const revert = vi.fn(() => Promise.resolve(carried<ResearchRevertPaperSnapshotResult>({
+      ok: true, value: { mtimeMs: 3000 },
+    })))
+    const controller = new ResearchController(stubRemote({
+      ...selectReads,
+      getPaperSource: () => Promise.resolve(carried(sourceOk('original', 1000))),
+      revertPaperSnapshot: revert,
+    }))
+    controller.select('p1')
+    await vi.advanceTimersByTimeAsync(0)
+    controller.edit('new draft')
+
+    expect(await controller.revertSnapshot('p1', 'snap-1')).toMatchObject({ code: 'source-not-ready' })
+    expect(revert).not.toHaveBeenCalled()
+    expect(controller.getSnapshot().source?.content).toBe('new draft')
+    controller.dispose()
+  })
+
   it('treats an already-referenced converted product as inserted, never converting again', async () => {
     let convertCalls = 0
     const withProduct = TEX.replace('text', '\\begin{figure}[t]\n  \\includegraphics{figures/plot.pdf}\n\\end{figure}')
