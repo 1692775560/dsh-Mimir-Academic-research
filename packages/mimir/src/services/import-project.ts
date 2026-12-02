@@ -220,8 +220,13 @@ export async function importProject(
   await mkdir(importedRoot, { recursive: true })
   let slug = slugBase
   for (let suffix = 2; ; suffix += 1) {
-    if (await stat(join(importedRoot, slug)).catch(() => undefined) === undefined) break
-    slug = `${slugBase}-${String(suffix)}`
+    try {
+      await mkdir(join(importedRoot, slug))
+      break
+    } catch (error) {
+      if ((error as { code?: unknown }).code !== 'EEXIST') throw error
+      slug = `${slugBase}-${String(suffix)}`
+    }
   }
   const target = join(importedRoot, slug)
   // Copy from the REALPATH, never the typed path: when the source itself is
@@ -233,6 +238,10 @@ export async function importProject(
     // The root itself is always kept even when the source directory happens
     // to be NAMED like an excluded one.
     filter: path => path === sourceReal || !EXCLUDED_DIRS.has(basename(path)),
+  }).catch(async (error: unknown) => {
+    // Only this import owns the directory it just reserved.
+    await rm(target, { recursive: true, force: true })
+    throw error
   })
   // cp preserves links as links; replace each verified in-tree symlink with
   // a real copy of its target so the workspace tree holds NO symlink at all.

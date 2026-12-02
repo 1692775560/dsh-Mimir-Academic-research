@@ -75,27 +75,15 @@ export interface WikiSnapshotSource {
 }
 
 /**
- * Snapshot the whole wiki: every record of all seven tables **plus the whole
- * ledger** under the format envelope. The `events` table is the CBE engine's
- * single source of truth — every cognitive organ is a pure fold over it and
- * persists nothing — so a snapshot without it restores papers/ideas intact
- * while silently zeroing worktree, habits, foraging, eureka, the evidence
- * model, and the digest. Shared by the `exportWiki` Remote and the scheduled
- * backup, so both always emit the same shape.
+ * Capture all restorable records for the host-only import recovery journal.
+ * Credentials and original ledger events are needed to undo a partial import.
  * @param domain - the open wiki domain (anything with per-table `entries`).
  * @param now - the `exportedAt` timestamp (defaults to the current time).
  * @returns the snapshot, tables frozen.
  */
-export function buildWikiSnapshot(domain: WikiSnapshotSource, now = new Date()): ResearchWikiSnapshot {
+export function buildWikiRecoverySnapshot(domain: WikiSnapshotSource, now = new Date()): ResearchWikiSnapshot {
   const rows = (name: ResearchWikiTableName): readonly unknown[] =>
     Object.freeze([...domain.table(name).entries()].map(([, record]) => record))
-  // Credentials never leave the host (#263): the servers table strips each
-  // record's password before it enters a snapshot, so exports and scheduled
-  // backups stay shareable.
-  const serverRows = Object.freeze([...domain.table('servers').entries()].map(([, record]) => {
-    const { password: _password, ...rest } = record as ServerRecord
-    return rest
-  }))
   return {
     format: WIKI_SNAPSHOT_FORMAT,
     version: WIKI_SNAPSHOT_VERSION,
@@ -107,9 +95,33 @@ export function buildWikiSnapshot(domain: WikiSnapshotSource, now = new Date()):
       claims: rows('claims') as ResearchWikiSnapshot['tables']['claims'],
       projects: rows('projects') as ResearchWikiSnapshot['tables']['projects'],
       experiments: rows('experiments') as ResearchWikiSnapshot['tables']['experiments'],
-      servers: serverRows as ResearchWikiSnapshot['tables']['servers'],
+      servers: rows('servers') as readonly ServerRecord[],
       figures: rows('figures') as ResearchWikiSnapshot['tables']['figures'],
       events: rows('events') as ResearchWikiSnapshot['tables']['events'],
+    },
+  }
+}
+
+/**
+ * Build the shareable Wiki export used by the Remote and scheduled backups.
+ * Keep the ledger for the cognitive model while stripping credentials and
+ * legacy SSH command text.
+ * @param domain - the open domain.
+ * @param now - the exported snapshot's timestamp.
+ * @returns the public snapshot.
+ */
+export function buildWikiSnapshot(domain: WikiSnapshotSource, now = new Date()): ResearchWikiSnapshot {
+  const snapshot = buildWikiRecoverySnapshot(domain, now)
+  return {
+    ...snapshot,
+    tables: {
+      ...snapshot.tables,
+      servers: Object.freeze(snapshot.tables.servers.map(({ password: _password, ...server }) => server)),
+      events: Object.freeze(snapshot.tables.events.map(event => {
+        if (event.action !== 'compute.job.submitted' || !Object.hasOwn(event.payload, 'command')) return event
+        const { command: _command, ...payload } = event.payload
+        return { ...event, payload }
+      })),
     },
   }
 }

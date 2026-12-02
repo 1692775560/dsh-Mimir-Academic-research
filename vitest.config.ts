@@ -37,5 +37,6 @@ export default defineConfig({
   plugins: [standardDecoratorPlugin()],
   test: {
     include: ['packages/*/tests/**/*.spec.{ts,tsx}'],
+    setupFiles: ['packages/mimir/tests/helpers/process-fixture-setup.ts'],
   },
 })

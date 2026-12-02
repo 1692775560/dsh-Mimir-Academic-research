@@ -115,6 +115,9 @@ export type {
  */
 export type ResearchRemote = TypertRemoteNamespaceMap['research']
 
+/** Optional workspace context forwarded from the remote-job form. */
+export type ResearchJobScope = Pick<Parameters<ResearchRemote['submitJob']>[0], 'projectId' | 'workdir'>
+
 /** Quiet period after the last keystroke before the draft autosaves. */
 export const AUTOSAVE_DEBOUNCE_MS = 800
 /** Quiet period after a successful save before the auto-compile fires. */
@@ -2616,9 +2619,9 @@ export class ResearchController implements HostObservable<ResearchView> {
   /**
    * Revert the paper to one snapshot: the snapshot's files land on disk under
    * the same optimistic concurrency as `savePaperSource` (the base is the
-   * current draft's mtime). Both a success and a conflict re-read the outline
-   * and the source from the Host, because the file on disk is newer than
-   * either view; a success also re-reads the snapshot list.
+   * current draft's mtime). A success or conflict re-reads the outline and
+   * refreshes the source only while the original draft is still current.
+   * A success also re-reads the snapshot list.
    * @param projectId - wiki project id.
    * @param id - the snapshot id.
    * @returns null on success, the settled failure otherwise.
@@ -2629,17 +2632,18 @@ export class ResearchController implements HostObservable<ResearchView> {
       || source.status !== 'ready' || source.mtimeMs === null) {
       return failureOf('source-not-ready', 'paper source is not loaded')
     }
+    if (source.saveState !== 'clean' && source.saveState !== 'saved') {
+      return failureOf('source-not-ready', 'save or resolve draft changes before restoring a snapshot')
+    }
     try {
       const carried = await this.remote.revertPaperSnapshot({
         projectId, id, baseMtimeMs: source.mtimeMs, dir: this.dirOf(projectId),
       })
       const result = unwrapRemote(carried)
-      if (!result.ok) {
-        // A project switch during the revert makes the re-read stale.
-        if (result.failure.code === 'conflict' && this.view.source?.projectId === projectId) this.refreshPaper(projectId)
-        return result.failure
+      if ((result.ok || result.failure.code === 'conflict') && this.view.source?.projectId === projectId) {
+        this.refreshPaper(projectId, source)
       }
-      if (this.view.source?.projectId === projectId) this.refreshPaper(projectId)
+      if (!result.ok) return result.failure
       this.snapshotsInFlight = false
       this.loadSnapshots(projectId, true)
       this.notify('success', 'toast.snapshotReverted')
@@ -3750,9 +3754,15 @@ export class ResearchController implements HostObservable<ResearchView> {
    * @param experimentId - the experiment to link, when given.
    * @returns null on success, the settled failure otherwise.
    */
-  async submitJob(serverId: string, command: string, experimentId?: string): Promise<ResearchFailureView | null> {
+  async submitJob(serverId: string, command: string, experimentId?: string, scope?: ResearchJobScope): Promise<ResearchFailureView | null> {
     try {
-      const carried = await this.remote.submitJob({ serverId, command, experimentId })
+      const carried = await this.remote.submitJob({
+        serverId,
+        command,
+        ...(experimentId === undefined ? {} : { experimentId }),
+        ...(scope?.projectId === undefined ? {} : { projectId: scope.projectId }),
+        ...(scope?.workdir === undefined ? {} : { workdir: scope.workdir }),
+      })
       if (this.disposed) return null
       const result = unwrapRemote(carried)
       if (!result.ok) return result.failure
@@ -4267,14 +4277,17 @@ export class ResearchController implements HostObservable<ResearchView> {
   /**
    * Re-read one project's outline and source after the file changed on disk
    * (a section reorder, or the conflict that rejected one).
+   * @param projectId - wiki project id.
+   * @param expectedSource - when supplied, keep any draft that replaced this source.
    */
-  private refreshPaper(projectId: string): void {
+  private refreshPaper(projectId: string, expectedSource?: ResearchSourceView): void {
     this.outlineGeneration += 1
     const outlineGeneration = this.outlineGeneration
+    void this.loadOutline(projectId, outlineGeneration)
+    if (expectedSource !== undefined && this.view.source !== expectedSource) return
     this.sourceGeneration += 1
     const sourceGeneration = this.sourceGeneration
-    void this.loadOutline(projectId, outlineGeneration)
-    void this.loadSource(projectId, sourceGeneration)
+    void this.loadSource(projectId, sourceGeneration, expectedSource)
   }
 
   /** Fetch one project's outline; a superseded generation never publishes. */
@@ -4315,10 +4328,11 @@ export class ResearchController implements HostObservable<ResearchView> {
     }
   }
 
-  /** Fetch one project's `main.tex`; a superseded generation never publishes. */
-  private async loadSource(projectId: string, generation: number): Promise<void> {
+  /** Fetch the source without publishing a superseded generation or overwriting a protected draft. */
+  private async loadSource(projectId: string, generation: number, expectedSource?: ResearchSourceView): Promise<void> {
     const publishSource = (view: ResearchSourceView): void => {
       if (this.disposed || generation !== this.sourceGeneration) return
+      if (expectedSource !== undefined && this.view.source !== expectedSource) return
       this.publish({ source: Object.freeze(view) })
     }
     try {

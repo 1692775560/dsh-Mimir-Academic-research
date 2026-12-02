@@ -8,9 +8,9 @@
  */
 
 import { useEffect, useState } from 'react'
-import type { ExperimentRecord, ServerInput, ServerView } from 'dsh-mimir/types'
+import type { ExperimentRecord, ResearchProjectView, ServerInput, ServerView } from 'dsh-mimir/types'
 import type {
-  ResearchFailureView, ResearchJobsView, ResearchProjectSlice, ResearchServersView, ServerCheckState,
+  ResearchFailureView, ResearchJobScope, ResearchJobsView, ResearchProjectSlice, ResearchServersView, ServerCheckState,
 } from './controller.ts'
 import { collectServerTags, failureCopy, filterServers, PROBE_FAILURE_KEYS, PROBE_STAGE_KEYS, probeStageOf, relativeTime, type ResearchT } from './view-common.ts'
 import { EMPTY_SERVER_FORM, serverFormOf, serverInputOf, type ServerFormState } from './server-form.ts'
@@ -58,7 +58,7 @@ function ProbeProgressLine({ t }: { readonly t: ResearchT }) {
  */
 export function ServersView({
   servers, checks, ensureServers, saveServer, deleteServer, checkServer, checkAllServers,
-  jobs, experiments, ensureJobs, refreshJobs, submitJob, deleteJob, t,
+  jobs, project, experiments, ensureJobs, refreshJobs, submitJob, deleteJob, t,
 }: {
   readonly servers: ResearchServersView
   readonly checks: Readonly<Record<string, ServerCheckState>>
@@ -68,10 +68,11 @@ export function ServersView({
   readonly checkServer: (id: string) => Promise<void>
   readonly checkAllServers: () => void
   readonly jobs: ResearchJobsView
+  readonly project: ResearchProjectView | undefined
   readonly experiments: ResearchProjectSlice<readonly ExperimentRecord[]> | null
   readonly ensureJobs: () => void
   readonly refreshJobs: () => void
-  readonly submitJob: (serverId: string, command: string, experimentId?: string) => Promise<ResearchFailureView | null>
+  readonly submitJob: (serverId: string, command: string, experimentId?: string, scope?: ResearchJobScope) => Promise<ResearchFailureView | null>
   readonly deleteJob: (id: string) => Promise<ResearchFailureView | null>
   readonly t: ResearchT
 }) {
@@ -442,6 +443,7 @@ export function ServersView({
       <JobsSection
         jobs={jobs}
         servers={servers}
+        project={project}
         experiments={experiments}
         ensureJobs={ensureJobs}
         refreshJobs={refreshJobs}

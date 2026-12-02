@@ -162,7 +162,9 @@ describe('/research-review path confinement (#212)', () => {
   it.skipIf(!canCreateSymlink())('rejects an in-workspace symlink whose target escapes', async () => {
     const { ctx, workspaceDir, deps } = await harness()
     registerReviewCommand(ctx, deps)
-    await symlink('/etc/passwd', join(workspaceDir, 'leaked.md'))
+    const outside = join(await mkdtemp(join(tmpdir(), 'mimir-review-link-')), 'target.md')
+    await writeFile(outside, '# outside\n')
+    await symlink(outside, join(workspaceDir, 'leaked.md'), 'file')
     const { agent } = fakeAgent(ctx, 'review-symlink')
 
     const execution = await ctx.commands.execute(agent, '/research-review audit leaked.md', [], new AbortController().signal)
@@ -175,16 +177,18 @@ describe('/research-review path confinement (#212)', () => {
 describe('reviewPathsOutsideWorkspace (#212)', () => {
   it('confines in-workspace files and flags everything else', async () => {
     const workspaceDir = await mkdtemp(join(tmpdir(), 'mimir-review-confine-'))
+    const outside = join(await mkdtemp(join(tmpdir(), 'mimir-review-external-')), 'target.md')
     await writeFile(join(workspaceDir, 'main.tex'), '\\documentclass{article}\n')
+    await writeFile(outside, '# outside\n')
 
     expect(await reviewPathsOutsideWorkspace(workspaceDir, [join(workspaceDir, 'main.tex')])).toEqual([])
-    expect(await reviewPathsOutsideWorkspace(workspaceDir, ['/etc/passwd'])).toEqual(['/etc/passwd'])
+    expect(await reviewPathsOutsideWorkspace(workspaceDir, [outside])).toEqual([outside])
     // The symlink leg needs real symlinks (Windows without Developer Mode
     // cannot create them); the lexical legs above cover it everywhere.
     if (canCreateSymlink()) {
-      await symlink('/etc/hosts', join(workspaceDir, 'hosts-link'))
-      expect(await reviewPathsOutsideWorkspace(workspaceDir, [join(workspaceDir, 'hosts-link')]))
-        .toEqual([join(workspaceDir, 'hosts-link')])
+      const link = join(workspaceDir, 'outside-link')
+      await symlink(outside, link, 'file')
+      expect(await reviewPathsOutsideWorkspace(workspaceDir, [link])).toEqual([link])
     }
     // An unreadable path counts as outside (defense in depth).
     expect(await reviewPathsOutsideWorkspace(workspaceDir, [join(workspaceDir, 'gone.md')]))

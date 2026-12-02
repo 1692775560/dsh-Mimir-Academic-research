@@ -10,9 +10,9 @@
  */
 
 import { useEffect, useState } from 'react'
-import type { ExperimentRecord, JobRecord } from 'dsh-mimir/types'
+import type { ExperimentRecord, JobRecord, ResearchProjectView } from 'dsh-mimir/types'
 import type {
-  ResearchFailureView, ResearchJobsView, ResearchProjectSlice, ResearchServersView,
+  ResearchFailureView, ResearchJobScope, ResearchJobsView, ResearchProjectSlice, ResearchServersView,
 } from './controller.ts'
 import { failureCopy, relativeTime, type ResearchT } from './view-common.ts'
 import css from './ResearchPanel.module.css'
@@ -32,20 +32,22 @@ function isActive(job: JobRecord): boolean {
  * @returns the submit form card plus the job table.
  */
 export function JobsSection({
-  jobs, servers, experiments, ensureJobs, refreshJobs, submitJob, deleteJob, t,
+  jobs, servers, project, experiments, ensureJobs, refreshJobs, submitJob, deleteJob, t,
 }: {
   readonly jobs: ResearchJobsView
   readonly servers: ResearchServersView
+  readonly project: ResearchProjectView | undefined
   readonly experiments: ResearchProjectSlice<readonly ExperimentRecord[]> | null
   readonly ensureJobs: () => void
   readonly refreshJobs: () => void
-  readonly submitJob: (serverId: string, command: string, experimentId?: string) => Promise<ResearchFailureView | null>
+  readonly submitJob: (serverId: string, command: string, experimentId?: string, scope?: ResearchJobScope) => Promise<ResearchFailureView | null>
   readonly deleteJob: (id: string) => Promise<ResearchFailureView | null>
   readonly t: ResearchT
 }) {
   const [serverId, setServerId] = useState('')
   const [experimentId, setExperimentId] = useState('')
   const [command, setCommand] = useState('')
+  const [workdir, setWorkdir] = useState('')
   const [formError, setFormError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -67,13 +69,17 @@ export function JobsSection({
       : id
   // The form's server select defaults to the first listed server.
   const selectedServer = serverId !== '' ? serverId : servers.list[0]?.id ?? ''
-  const experimentOptions = experiments !== null && experiments.status === 'ready' ? experiments.list : []
+  const experimentOptions = experiments !== null && experiments.status === 'ready'
+    && experiments.projectId === project?.id ? experiments.list : []
+  const linkedExperiment = experimentOptions.find(record => record.id === experimentId)?.id
 
   const submit = (): void => {
     if (submitting || selectedServer === '' || command.trim() === '') return
     setSubmitting(true)
     setFormError(null)
-    void submitJob(selectedServer, command.trim(), experimentId === '' ? undefined : experimentId)
+    const remoteDir = workdir.trim()
+    const scope = remoteDir === '' ? undefined : { projectId: project?.id, workdir: remoteDir }
+    void submitJob(selectedServer, command.trim(), linkedExperiment, scope)
       .then((failure) => {
         if (failure !== null) {
           setFormError(failure.message)
@@ -120,12 +126,23 @@ export function JobsSection({
             }}
           />
         </label>
+        <label className={css.field} data-wide>
+          <span className={css.fieldLabel}>{t('jobs.workdir')}</span>
+          <input
+            className={css.input}
+            aria-label={t('jobs.workdir')}
+            placeholder="/home/ops/run"
+            value={workdir}
+            onChange={event => { setWorkdir(event.target.value) }}
+          />
+          {project !== undefined && <span className={css.hint}>{t('jobs.workdirMetrics', { project: project.title })}</span>}
+        </label>
         {experimentOptions.length > 0 && (
           <label className={css.field}>
             <span className={css.fieldLabel}>{t('jobs.experiment')}</span>
             <select
               className={css.serverSelect}
-              value={experimentId}
+              value={linkedExperiment ?? ''}
               aria-label={t('jobs.experiment')}
               onChange={(event) => { setExperimentId(event.target.value) }}
             >

@@ -4,10 +4,10 @@
  * through `linkLongTask`, so the panel's cancel AND the host's dispose share
  * one abort path instead of each task growing its own. Covers the registry
  * unit rules, a dispose mid-compile, and a dispose mid-deck-generation.
- * Real memory-backed domain, real temp workspace, a fake latexmk — no mocks.
+ * Real memory-backed domain, real temp workspace, and a latexmk process fixture.
  */
 
-import { chmod, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -15,6 +15,7 @@ import { Context } from '@deepseek-ai/cordis'
 import Storage, { storageBackendServiceKey } from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
+import { registerProcessFixture } from './helpers/process-fixture.ts'
 import { researchWikiDomainSpec } from '../src/store.ts'
 import { ResearchService } from '../src/service.ts'
 import {
@@ -128,24 +129,20 @@ function paperOf(arxivId: string): PaperRecord {
 const MAIN_TEX = '\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n'
 
 /** Write a fake latexmk that sleeps instead of compiling (abort-visible). */
-async function slowLatexmk(dir: string): Promise<string> {
-  const binDir = join(dir, 'bin')
-  await mkdir(binDir, { recursive: true })
-  const executable = join(binDir, 'latexmk')
-  await writeFile(executable, '#!/bin/sh\nsleep 30\n', 'utf8')
-  await chmod(executable, 0o755)
-  return executable
+function slowLatexmk(dir: string): string {
+  return registerProcessFixture(join(dir, 'latexmk'), 'setTimeout(() => {}, 30000)')
 }
 
 describe('long-task cancellation through the service (#247)', () => {
   let workspaceDir: string
 
   afterEach(async () => {
-    await rm(workspaceDir, { recursive: true, force: true })
+    // Windows can briefly retain the cancelled process's working directory.
+    await rm(workspaceDir, { recursive: true, force: true, maxRetries: 5 })
   })
 
   it('aborts an in-flight compile when the host service is disposed', async () => {
-    const engine = await slowLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')))
+    const engine = slowLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')))
     const env = await harness(engine)
     workspaceDir = env.workspaceDir
     await env.domain.table('projects').put(PROJECT.id, PROJECT)
@@ -168,7 +165,7 @@ describe('long-task cancellation through the service (#247)', () => {
   })
 
   it('aborts an in-flight compile when the caller cancels', async () => {
-    const engine = await slowLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')))
+    const engine = slowLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')))
     const env = await harness(engine)
     workspaceDir = env.workspaceDir
     await env.domain.table('projects').put(PROJECT.id, PROJECT)
@@ -186,7 +183,7 @@ describe('long-task cancellation through the service (#247)', () => {
   })
 
   it('aborts an in-flight deck generation when the host service is disposed', async () => {
-    const engine = await slowLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')))
+    const engine = slowLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')))
     const env = await harness(engine)
     workspaceDir = env.workspaceDir
     await env.domain.table('projects').put(PROJECT.id, PROJECT)

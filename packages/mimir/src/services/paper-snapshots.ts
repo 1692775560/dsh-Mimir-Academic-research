@@ -7,10 +7,10 @@
  * @module dsh-mimir/src/services/paper-snapshots
  */
 
-import { mkdir, stat } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
-import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
-import { isNotFound, resolvePaperDirReal, saveTextFileOptimistic } from '../paper-source.ts'
+import { lstat, mkdir, readFile, realpath, rm, stat, utimes } from 'node:fs/promises'
+import { basename, dirname, join, resolve, sep } from 'node:path'
+import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
+import { isNotFound, realpathConfined, resolvePaperDirReal } from '../paper-source.ts'
 import {
   capturePaperSnapshot,
   isValidSnapshotId,
@@ -121,15 +121,77 @@ export async function getPaperSnapshot(
   return success({ id: snapshot.id, files: Object.freeze(snapshot.files.map(file => Object.freeze({ ...file }))) })
 }
 
+/** Check targets without following filesystem links. */
+async function snapshotFileStats(path: string) {
+  const current = await lstat(path).catch((error: unknown) => {
+    if (isNotFound(error)) return undefined
+    throw error
+  })
+  if (current !== undefined && !current.isFile()) {
+    throw new Error(`cannot restore snapshot over non-file '${basename(path)}'`)
+  }
+  return current
+}
+
+/** Hold the ordinary file writer locks in one order across concurrent restores. */
+function withSnapshotLocks<T>(paths: readonly string[], restore: () => Promise<T>, index = 0): Promise<T> {
+  const path = paths[index]
+  if (path === undefined) return restore()
+  return withFileLock(path, () => withSnapshotLocks(paths, restore, index + 1))
+}
+
+/** Write the set under its locks, retaining original bytes and metadata for failures. */
+async function restoreSnapshotFiles(
+  files: ReadonlyMap<string, string>,
+  entryPath: string,
+  baseMtimeMs: number,
+): Promise<ResearchRevertPaperSnapshotResult> {
+  const entry = await snapshotFileStats(entryPath)
+  if (entry === undefined) return rejected({ code: 'paper-not-found' })
+  if (entry.mtimeMs !== baseMtimeMs) return rejected({ code: 'conflict', currentMtimeMs: entry.mtimeMs })
+
+  const writes = []
+  for (const [path, contents] of files) {
+    const before = path === entryPath ? entry : await snapshotFileStats(path)
+    const original = before === undefined ? undefined : {
+      contents: await readFile(path),
+      mode: before.mode & 0o777,
+      atime: before.atimeMs / 1000,
+      mtime: before.mtimeMs / 1000,
+    }
+    writes.push({ path, contents, original })
+  }
+  const applied: typeof writes = []
+  // shortcut: rollback needs a live process, add a recovery journal for crash recovery.
+  try {
+    for (const write of writes) {
+      await writeFileAtomic(write.path, write.contents, { mode: write.original?.mode ?? 0o666 })
+      applied.push(write)
+    }
+    return success({ mtimeMs: (await stat(entryPath)).mtimeMs })
+  } catch (error) {
+    const rollbackErrors: unknown[] = []
+    for (const { path, original } of applied.reverse()) {
+      try {
+        if (original === undefined) await rm(path, { force: true })
+        else {
+          await writeFileAtomic(path, original.contents, { mode: original.mode })
+          await utimes(path, original.atime, original.mtime)
+        }
+      } catch (rollbackError) {
+        rollbackErrors.push(rollbackError)
+      }
+    }
+    if (rollbackErrors.length > 0) {
+      throw new AggregateError([error, ...rollbackErrors], 'snapshot restore failed and rollback was incomplete')
+    }
+    throw error
+  }
+}
+
 /**
- * Write one snapshot's files back over the project's paper sources under the
- * same optimistic concurrency as `savePaperSource`: the commit only lands
- * when the entry .tex's mtime still equals `baseMtimeMs`. The entry source
- * (`main.tex` unless the record persists another — #249) commits first
- * (inside its writer lock, preserving permission bits); the snapshot's
- * remaining `.tex`/`.bib` files follow, atomically, creating nested
- * directories as needed. A snapshot without the entry file cannot anchor the
- * conflict check and rejects with `invalid-input`.
+ * Restore a complete set under the ordinary file locks. The entry file
+ * anchors the optimistic-concurrency check and is written last.
  * @param deps - workspace root and open wiki domain.
  * @param request - the selected project, the snapshot id, the mtime the
  * caller's view of the entry file is based on, and an optional explicit paper
@@ -162,20 +224,29 @@ export async function revertPaperSnapshot(
   if (main === undefined) {
     return rejected({ code: 'invalid-input', message: `snapshot '${request.id}' does not contain ${entryFile}` })
   }
-  const outcome = await saveTextFileOptimistic(join(dir, entryFile), main.content, request.baseMtimeMs)
-  if (outcome.kind === 'missing') return rejected({ code: 'paper-not-found' })
-  if (outcome.kind === 'conflict') {
-    return rejected({ code: 'conflict', currentMtimeMs: outcome.currentMtimeMs })
+  const paperRoot = await realpath(dir).catch((error: unknown) => {
+    if (isNotFound(error)) return undefined
+    throw error
+  })
+  if (paperRoot === undefined) return rejected({ code: 'paper-not-found' })
+  const files = new Map<string, string>()
+  const targets = new Set<string>()
+  for (const file of [...snapshot.files.filter(file => file !== main), main]) {
+    const path = resolve(dir, file.path)
+    if (!path.startsWith(dir + sep) || !await realpathConfined(paperRoot, path)) {
+      return rejected({ code: 'invalid-input', message: 'snapshot target escapes the paper directory' })
+    }
+    await mkdir(dirname(path), { recursive: true })
+    const parent = await realpath(dirname(path))
+    if (parent !== paperRoot && !parent.startsWith(paperRoot + sep)) {
+      return rejected({ code: 'invalid-input', message: 'snapshot target escapes the paper directory' })
+    }
+    const target = join(parent, basename(path))
+    const identity = process.platform === 'win32' ? target.toLowerCase() : target
+    if (targets.has(identity)) return rejected({ code: 'invalid-input', message: 'duplicate snapshot target' })
+    targets.add(identity)
+    files.set(target, file.content)
   }
-  for (const file of snapshot.files) {
-    if (file.path === entryFile) continue
-    const target = join(dir, file.path)
-    await mkdir(dirname(target), { recursive: true })
-    const stats = await stat(target).catch((error: unknown) => {
-      if (isNotFound(error)) return undefined
-      throw error
-    })
-    await writeFileAtomic(target, file.content, { mode: stats === undefined ? 0o666 : stats.mode & 0o777 })
-  }
-  return success({ mtimeMs: outcome.mtimeMs })
+  const realEntry = [...files.keys()].at(-1)!
+  return withSnapshotLocks([...files.keys()].sort(), () => restoreSnapshotFiles(files, realEntry, request.baseMtimeMs))
 }

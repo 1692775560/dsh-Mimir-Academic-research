@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { afterEach, describe, expect, it } from 'vitest'
+import { canCreateSymlink } from './helpers/symlink-capability.ts'
 import {
   createFigureHandler,
   createFigureUploadHandler,
@@ -150,7 +151,7 @@ describe('pdf route (#238)', () => {
     })).status).toBe(403)
   })
 
-  it('refuses a main.pdf that is a symlink out of the paper directory', async () => {
+  it.skipIf(!canCreateSymlink())('refuses a main.pdf that is a symlink out of the paper directory', async () => {
     const { deps, root } = await harness([{ id: 'proj' }])
     await mkdir(join(root, 'paper'), { recursive: true })
     const outside = await mkdtemp(join(tmpdir(), 'mimir-routes-outside-'))

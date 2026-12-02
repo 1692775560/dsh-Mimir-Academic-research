@@ -2,20 +2,19 @@
  * Behavior tests for the ssh job remotes: submitJob validation and the
  * background run's status flips (queued → running → succeeded/failed) with
  * the output tails and the linked-experiment write-back, plus listJobs
- * ordering/filtering and deleteJob. Real memory-backed domain, real temp
- * workspace; the ssh client itself is exercised through a fake `ssh`
- * executable shimmed onto PATH (a real ssh against a refused port covers
- * the session-failure path) — no module mocks.
+ * ordering/filtering and deleteJob. Runs over a memory-backed domain and
+ * temporary workspace with local child processes simulating SSH outcomes.
  */
 
-import { chmod, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi, afterEach } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Storage, { storageBackendServiceKey } from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
+import { registerJobFixture } from './helpers/process-fixture.ts'
 import { researchWikiDomainSpec } from '../src/store.ts'
 import type { ResearchWikiDomain } from '../src/store.ts'
 import { recoverInterruptedJobs } from '../src/services/server.ts'
@@ -55,29 +54,14 @@ const EXPERIMENT: ExperimentRecord = {
 }
 
 /**
- * Shim a fake `ssh` onto PATH: it echoes the remote command (its last
+ * Register a portable SSH child fixture: it echoes the remote command (its last
  * argument) to stdout, writes one stderr line, sleeps a moment when the
  * command contains `mimir-slow`, floods stdout past any small capture cap
  * when it contains `mimir-flood`, and exits 3 when the command contains
  * `mimir-fail`.
- * @returns the harness cleanup; PATH restores via `vi.unstubAllEnvs`.
  */
-async function stubFakeSsh(): Promise<void> {
-  const binDir = await mkdtemp(join(tmpdir(), 'mimir-fake-ssh-'))
-  const script = [
-    '#!/bin/bash',
-    'while [ $# -gt 1 ]; do shift; done',
-    'echo "fake-ssh stdout: $1"',
-    'echo "fake-ssh stderr line" >&2',
-    'case "$1" in *mimir-fail*) exit 3 ;; esac',
-    'case "$1" in *mimir-flood*) head -c 65536 /dev/zero | tr "\\0" "x" ;; esac',
-    'case "$1" in *mimir-slow*) sleep 0.5 ;; esac',
-    'exit 0',
-    '',
-  ].join('\n')
-  await writeFile(join(binDir, 'ssh'), script)
-  await chmod(join(binDir, 'ssh'), 0o755)
-  vi.stubEnv('PATH', `${binDir}:${process.env.PATH ?? ''}`)
+function stubFakeSsh(): void {
+  registerJobFixture()
 }
 
 /**
@@ -121,8 +105,6 @@ async function settleJob(
 function isActiveJob(job: JobRecord): boolean {
   return job.status === 'queued' || job.status === 'running'
 }
-
-afterEach(() => { vi.unstubAllEnvs() })
 
 describe('job lifecycle contract (#225)', () => {
   it('defines exactly the seven statuses, active vs terminal', () => {
@@ -238,7 +220,7 @@ describe('ResearchService job recovery', () => {
 describe('ResearchService job lifecycle', () => {
   it('omits experimentId from an unlinked job instead of writing undefined', async () => {
     const { domain, service } = await harness()
-    await stubFakeSsh()
+    stubFakeSsh()
     const created = await service.saveServer({ server: SERVER_INPUT })
     if (!created.ok) throw new Error('create failed')
     // `undefined` values would trip the gateway's JSON boundary validation
@@ -253,7 +235,7 @@ describe('ResearchService job lifecycle', () => {
 
   it('runs a submitted job to succeeded, keeps the output tails, and writes back the linked experiment', async () => {
     const { domain, service, workspaceDir } = await harness()
-    await stubFakeSsh()
+    stubFakeSsh()
     const created = await service.saveServer({ server: SERVER_INPUT })
     if (!created.ok) throw new Error('create failed')
     const serverId = created.value.server.id
@@ -301,7 +283,7 @@ describe('ResearchService job lifecycle', () => {
 
   it('settles a non-zero remote exit as failed with the exit code and flips the experiment to failed', async () => {
     const { domain, service, workspaceDir } = await harness()
-    await stubFakeSsh()
+    stubFakeSsh()
     const created = await service.saveServer({ server: SERVER_INPUT })
     if (!created.ok) throw new Error('create failed')
     await domain.table('experiments').put(EXPERIMENT.id, EXPERIMENT)
@@ -344,7 +326,7 @@ describe('ResearchService linked-experiment stale-settle guard', () => {
   /** Boot the harness with one server and one linked experiment. */
   async function linkedHarness() {
     const { ctx, domain, workspaceDir, service } = await harness()
-    await stubFakeSsh()
+    stubFakeSsh()
     const created = await service.saveServer({ server: SERVER_INPUT })
     if (!created.ok) throw new Error('create failed')
     await domain.table('experiments').put(EXPERIMENT.id, EXPERIMENT)
@@ -443,7 +425,7 @@ describe('ResearchService.listJobs / deleteJob', () => {
 
   it('cancels an active job instead of deleting an unowned remote command', async () => {
     const { domain, service } = await harness()
-    await stubFakeSsh()
+    stubFakeSsh()
     const created = await service.saveServer({ server: SERVER_INPUT })
     if (!created.ok) throw new Error('create failed')
     const submitted = await service.submitJob({
@@ -471,7 +453,7 @@ describe('ResearchService.listJobs / deleteJob', () => {
 
   it('interrupts an active job when its host service is disposed', async () => {
     const { ctx, domain, service } = await harness()
-    await stubFakeSsh()
+    stubFakeSsh()
     const created = await service.saveServer({ server: SERVER_INPUT })
     if (!created.ok) throw new Error('create failed')
     const submitted = await service.submitJob({
@@ -491,7 +473,7 @@ describe('ResearchService.listJobs / deleteJob', () => {
 
   it('settles a duration-cap kill as unknown, never claiming a remote outcome (#225)', async () => {
     const { domain, service } = await harness({ timeoutMs: 150 })
-    await stubFakeSsh()
+    stubFakeSsh()
     const created = await service.saveServer({ server: SERVER_INPUT })
     if (!created.ok) throw new Error('create failed')
     await domain.table('experiments').put(EXPERIMENT.id, EXPERIMENT)
@@ -515,7 +497,7 @@ describe('ResearchService.listJobs / deleteJob', () => {
 
   it('settles output past the capture cap as an explicit failure, never a silent truncation (#225)', async () => {
     const { domain, service } = await harness({ maxBufferBytes: 512 })
-    await stubFakeSsh()
+    stubFakeSsh()
     const created = await service.saveServer({ server: SERVER_INPUT })
     if (!created.ok) throw new Error('create failed')
     const submitted = await service.submitJob({
@@ -532,7 +514,7 @@ describe('ResearchService.listJobs / deleteJob', () => {
 
   it('writes a cancelled linked job back to the experiment without a schema rejection (#247)', async () => {
     const { domain, service } = await harness()
-    await stubFakeSsh()
+    stubFakeSsh()
     const created = await service.saveServer({ server: SERVER_INPUT })
     if (!created.ok) throw new Error('create failed')
     await domain.table('experiments').put(EXPERIMENT.id, EXPERIMENT)

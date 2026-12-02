@@ -23,7 +23,7 @@ import type {
   ResearchGenerateBriefOptions, ResearchImportWikiMode, ResearchImportedProject, ResearchJournalQuestionRef, ResearchProgressReportOptions,
   ResearchProjectView, ResearchWikiSnapshot, SectionMove, SectionOutlineTitles, ServerInput, SubsectionMove,
 } from 'dsh-mimir/types'
-import type { ResearchExportBib, ResearchFailureView, ResearchImportCounts, ResearchView } from './controller.ts'
+import type { ResearchExportBib, ResearchFailureView, ResearchImportCounts, ResearchJobScope, ResearchView } from './controller.ts'
 import type { EvidenceGraphRequest } from './evidence-graph-view.ts'
 import type { ResearchSessionListView } from './project-form.ts'
 import type { MetricChartRow } from './view-common.ts'
@@ -508,7 +508,7 @@ export interface ResearchPanelInjected {
    * @param experimentId - the experiment to link, when given.
    * @returns null on success, the settled failure otherwise.
    */
-  submitJob: (serverId: string, command: string, experimentId?: string) => Promise<ResearchFailureView | null>
+  submitJob: (serverId: string, command: string, experimentId?: string, scope?: ResearchJobScope) => Promise<ResearchFailureView | null>
   /**
    * Delete one job record, dropping it from the loaded list.
    * @param id - job record id.

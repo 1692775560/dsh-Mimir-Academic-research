@@ -983,14 +983,15 @@ describe('ResearchController remote jobs', () => {
 
   it('loads the job list once on ensureJobs, and submitJob refreshes it with a toast', async () => {
     let lists = 0
+    const submitJob = vi.fn(() => Promise.resolve(carried<ResearchSubmitJobResult>({
+      ok: true, value: { job: { ...JOB_RUNNING, status: 'queued' } },
+    })))
     const controller = new ResearchController(stubRemote({
       listJobs: () => {
         lists += 1
         return Promise.resolve(carried<ResearchListJobsResult>({ ok: true, value: { jobs: [JOB_RUNNING] } }))
       },
-      submitJob: () => Promise.resolve(carried<ResearchSubmitJobResult>({
-        ok: true, value: { job: { ...JOB_RUNNING, status: 'queued' } },
-      })),
+      submitJob,
     }))
     expect(controller.getSnapshot().jobs.status).toBe('cold')
     controller.ensureJobs()
@@ -1000,8 +1001,14 @@ describe('ResearchController remote jobs', () => {
     expect(controller.getSnapshot().jobs.list[0]?.id).toBe('job-1')
     controller.ensureJobs()
     expect(lists).toBe(1)
-    const failure = await controller.submitJob('srv-1', 'python train.py', 'exp-1')
+    const failure = await controller.submitJob('srv-1', 'python train.py', 'exp-1', {
+      projectId: 'p1', workdir: '/home/ops/run',
+    })
     expect(failure).toBeNull()
+    expect(submitJob).toHaveBeenCalledWith({
+      serverId: 'srv-1', command: 'python train.py', experimentId: 'exp-1',
+      projectId: 'p1', workdir: '/home/ops/run',
+    })
     await settle()
     expect(lists).toBe(2)
     expect(controller.getSnapshot().toasts.at(-1)).toMatchObject({ kind: 'success', copy: 'toast.jobSubmitted' })
@@ -1890,6 +1897,57 @@ describe('ResearchController figure insert', () => {
     expect(sourceReads.filter(id => id === 'p1')).toHaveLength(1)
     expect(controller.getSnapshot().source?.projectId).toBe('p2')
     expect(controller.getSnapshot().source?.content).toBe('p2 tex')
+  })
+
+  it.each(['revert', 'source reload'])('preserves a newer draft while the snapshot %s is pending', async (phase) => {
+    const revert = deferred<RemoteResult<ResearchRevertPaperSnapshotResult>>()
+    const reload = deferred<RemoteResult<ResearchPaperSourceResult>>()
+    let sourceReads = 0
+    const controller = new ResearchController(stubRemote({
+      ...selectReads,
+      getPaperSource: () => {
+        sourceReads += 1
+        return sourceReads === 1 ? Promise.resolve(carried(sourceOk('original', 1000))) : reload.promise
+      },
+      revertPaperSnapshot: () => revert.promise,
+    }))
+    controller.select('p1')
+    await vi.advanceTimersByTimeAsync(0)
+
+    const pending = controller.revertSnapshot('p1', 'snap-1')
+    if (phase === 'revert') controller.edit('new draft')
+    revert.resolve(carried({ ok: true, value: { mtimeMs: 3000 } }))
+    expect(await pending).toBeNull()
+    if (phase === 'source reload') {
+      expect(sourceReads).toBe(2)
+      controller.edit('new draft')
+    }
+    reload.resolve(carried(sourceOk('restored snapshot', 3000)))
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(controller.getSnapshot().source).toMatchObject({
+      content: 'new draft', saveState: 'dirty', mtimeMs: 1000,
+    })
+    controller.dispose()
+  })
+
+  it('does not request a snapshot revert when the editor has an unsaved draft', async () => {
+    const revert = vi.fn(() => Promise.resolve(carried<ResearchRevertPaperSnapshotResult>({
+      ok: true, value: { mtimeMs: 3000 },
+    })))
+    const controller = new ResearchController(stubRemote({
+      ...selectReads,
+      getPaperSource: () => Promise.resolve(carried(sourceOk('original', 1000))),
+      revertPaperSnapshot: revert,
+    }))
+    controller.select('p1')
+    await vi.advanceTimersByTimeAsync(0)
+    controller.edit('new draft')
+
+    expect(await controller.revertSnapshot('p1', 'snap-1')).toMatchObject({ code: 'source-not-ready' })
+    expect(revert).not.toHaveBeenCalled()
+    expect(controller.getSnapshot().source?.content).toBe('new draft')
+    controller.dispose()
   })
 
   it('treats an already-referenced converted product as inserted, never converting again', async () => {

@@ -13,7 +13,7 @@ import { isValidArxivId } from '../arxiv-id.ts'
 import { isValidProjectId } from '../project-id.ts'
 import { isBackupFileName, WIKI_BACKUP_TASK } from '../backup.ts'
 import {
-  buildWikiSnapshot,
+  buildWikiRecoverySnapshot, buildWikiSnapshot,
   snapshotEnvelopeError,
   snapshotTables,
   tableRowsError,
@@ -243,7 +243,7 @@ export async function importWiki(
     const path = join(deps.workspaceDir, WIKI_IMPORT_RECOVERY_FILE)
     await mkdir(deps.workspaceDir, { recursive: true })
     await withFileLock(path, async () => {
-      await writeFileAtomic(path, JSON.stringify(buildWikiSnapshot(deps.domain)), { mode: 0o600 })
+      await writeFileAtomic(path, JSON.stringify(buildWikiRecoverySnapshot(deps.domain)), { mode: 0o600 })
       try {
         Object.assign(imported, await replaceWiki(deps.domain, snapshot, true))
         await unlink(path)

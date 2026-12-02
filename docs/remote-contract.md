@@ -148,7 +148,9 @@ Cleanup landed with this inventory (#245):
 | `listJobs` | `{ serverId?: string }` | `ResearchListJobsResult` | `controller.deleteJob()` |
 | `listServers` | — | `ResearchListServersResult` | `controller.checkAllServers()` |
 | `saveServer` | `{ server: ServerInput }` | `ResearchSaveServerResult` | `controller.saveServer()` |
-| `submitJob` | `{ serverId: string; command: string; experimentId?: string }` | `ResearchSubmitJobResult` | `controller.submitJob()` |
+| `submitJob` | `{ serverId: string; command: string; experimentId?: string; projectId?: string; workdir?: string }` | `ResearchSubmitJobResult` | `controller.submitJob()` |
+
+When provided, the absolute remote `workdir` becomes the command's working directory. A successful job with both `projectId` and `workdir` reads `metrics.jsonl` there into the project.
 
 ### Wiki transfer & backups
 

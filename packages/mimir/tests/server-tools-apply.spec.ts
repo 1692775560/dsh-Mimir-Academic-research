@@ -13,7 +13,7 @@
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi, afterEach } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
@@ -24,26 +24,14 @@ import Storage, { storageBackendServiceKey } from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import type { ServerRecord } from '../src/types.ts'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
+import { registerJobFixture } from './helpers/process-fixture.ts'
 import { apply, Config } from '../src/index.ts'
 import { ResearchService } from '../src/service.ts'
 
-/** Shim a fake `ssh` that echoes its command and settles. */
-async function stubFakeSsh(): Promise<void> {
-  const { chmod, mkdtemp: mkd, writeFile } = await import('node:fs/promises')
-  const binDir = await mkd(join(tmpdir(), 'mimir-fake-ssh-'))
-  const script = [
-    '#!/bin/bash',
-    'while [ $# -gt 1 ]; do shift; done',
-    'echo "fake-ssh stdout: $1"',
-    'exit 0',
-    '',
-  ].join('\n')
-  await writeFile(join(binDir, 'ssh'), script)
-  await chmod(join(binDir, 'ssh'), 0o755)
-  vi.stubEnv('PATH', `${binDir}:${process.env.PATH ?? ''}`)
+/** Register an SSH child fixture that echoes its command and settles. */
+function stubFakeSsh(): void {
+  registerJobFixture()
 }
-
-afterEach(() => { vi.unstubAllEnvs() })
 
 /**
  * Boot the full plugin over the services `apply()` touches. The plugin
@@ -112,7 +100,7 @@ describe('server_* tools registered by apply()', () => {
 
   it('dispatches a real submit through the registry to the shared domain', async () => {
     const { ctx, service } = await bootComposition()
-    await stubFakeSsh()
+    stubFakeSsh()
     const created = await service.saveServer({
       server: { name: 'gpu01', host: '127.0.0.1', port: 22, username: 'ops', note: '' },
     })
