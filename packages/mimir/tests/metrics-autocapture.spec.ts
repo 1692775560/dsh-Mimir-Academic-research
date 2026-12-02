@@ -12,14 +12,15 @@
  * already linked to an experiment.
  */
 
-import { chmod, mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Storage, { storageBackendServiceKey } from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
+import { registerProcessFixture } from './helpers/process-fixture.ts'
 import { researchWikiDomainSpec } from '../src/store.ts'
 import { isActiveJobStatus } from '../src/job-lifecycle.ts'
 import { ResearchService } from '../src/service.ts'
@@ -76,16 +77,12 @@ async function harness(read: (server: ServerRecord, workdir: string) => Promise<
 }
 
 /**
- * Shim a fake `ssh` onto PATH that exits 0 for every command (#152). The
+ * Register a portable SSH child fixture that exits 0 for every command (#152). The
  * capture tests never want a real session; the job itself just has to settle.
  * @param exitCode - the remote exit status the fake reports.
  */
-async function stubFakeSsh(exitCode = 0): Promise<void> {
-  const binDir = await mkdtemp(join(tmpdir(), 'mimir-metrics-ssh-'))
-  const script = `#!/bin/bash\nwhile [ $# -gt 1 ]; do shift; done\necho "run: $1"\nexit ${String(exitCode)}\n`
-  await writeFile(join(binDir, 'ssh'), script)
-  await chmod(join(binDir, 'ssh'), 0o755)
-  vi.stubEnv('PATH', `${binDir}:${process.env.PATH ?? ''}`)
+function stubFakeSsh(exitCode = 0): void {
+  registerProcessFixture('ssh', `console.log('run: ' + process.argv.at(-1)); process.exitCode = ${String(exitCode)};`)
 }
 
 /** Poll listJobs until one job reaches a terminal status. */
@@ -106,11 +103,9 @@ function experimentsOf(domain: Awaited<ReturnType<typeof harness>>['domain']): E
   return [...domain.table('experiments').entries()].map(([, record]) => record)
 }
 
-afterEach(() => { vi.unstubAllEnvs() })
-
 describe('automatic metrics capture (#152)', () => {
   it('seeds a draft experiment from a normal metrics.jsonl', async () => {
-    await stubFakeSsh()
+    stubFakeSsh()
     const seen: string[] = []
     const { domain, service } = await harness(async (_server, workdir) => {
       seen.push(workdir)
@@ -129,7 +124,9 @@ describe('automatic metrics capture (#152)', () => {
     if (!submitted.ok) return
     const job = await settleJob(service, submitted.value.job.id)
     expect(job.status).toBe('succeeded')
-    // The shell hands the parser the workdir it was given, unchanged.
+    expect(job.stdoutTail).toContain("cd -- '/home/ops/run-1' && python train.py")
+    await expect.poll(() => experimentsOf(domain).length).toBe(1)
+    // The metrics reader uses the same directory as the remote command.
     expect(seen).toEqual(['/home/ops/run-1'])
     const records = experimentsOf(domain)
     expect(records).toHaveLength(1)
@@ -145,7 +142,7 @@ describe('automatic metrics capture (#152)', () => {
   })
 
   it('creates nothing when the server has no metrics.jsonl (#152 missing case)', async () => {
-    await stubFakeSsh()
+    stubFakeSsh()
     const { domain, service } = await harness(() => Promise.resolve(undefined))
     const submitted = await service.submitJob({
       serverId: SERVER.id,
@@ -160,7 +157,7 @@ describe('automatic metrics capture (#152)', () => {
   })
 
   it('creates nothing when metrics.jsonl holds no usable row (#152 corrupt case)', async () => {
-    await stubFakeSsh()
+    stubFakeSsh()
     const { domain, service } = await harness(() => Promise.resolve('garbage\n{"step": '))
     const submitted = await service.submitJob({
       serverId: SERVER.id,
@@ -175,7 +172,7 @@ describe('automatic metrics capture (#152)', () => {
   })
 
   it('stays fail-open when the read itself throws', async () => {
-    await stubFakeSsh()
+    stubFakeSsh()
     const { domain, service } = await harness(() => Promise.reject(new Error('ssh died')))
     const submitted = await service.submitJob({
       serverId: SERVER.id,
@@ -191,7 +188,7 @@ describe('automatic metrics capture (#152)', () => {
   })
 
   it('does not read metrics for a failed job', async () => {
-    await stubFakeSsh(3)
+    stubFakeSsh(3)
     let reads = 0
     const { domain, service } = await harness(() => {
       reads += 1
@@ -211,7 +208,7 @@ describe('automatic metrics capture (#152)', () => {
   })
 
   it('does not read metrics when the job declares no workdir', async () => {
-    await stubFakeSsh()
+    stubFakeSsh()
     let reads = 0
     const { domain, service } = await harness(() => {
       reads += 1
@@ -229,7 +226,7 @@ describe('automatic metrics capture (#152)', () => {
   })
 
   it('merges into the linked experiment instead of creating a second record', async () => {
-    await stubFakeSsh()
+    stubFakeSsh()
     const target: ExperimentRecord = {
       id: 'exp-linked',
       projectId: PROJECT.id,
@@ -249,6 +246,9 @@ describe('automatic metrics capture (#152)', () => {
     })
     if (!submitted.ok) throw new Error('submit failed')
     await settleJob(service, submitted.value.job.id)
+    await expect.poll(() => domain.table('experiments').get(target.id)?.metrics).toEqual({
+      note: 'kept', val_loss: 0.4,
+    })
     const records = experimentsOf(domain)
     expect(records).toHaveLength(1)
     const merged = records[0] as ExperimentRecord
@@ -260,7 +260,7 @@ describe('automatic metrics capture (#152)', () => {
   })
 
   it('rejects a workdir ssh would have to interpret', async () => {
-    await stubFakeSsh()
+    stubFakeSsh()
     const { service } = await harness(() => Promise.resolve(undefined))
     const reject = async (workdir: string): Promise<string> => {
       const result = await service.submitJob({
@@ -277,7 +277,7 @@ describe('automatic metrics capture (#152)', () => {
   })
 
   it('rejects a project the wiki does not have', async () => {
-    await stubFakeSsh()
+    stubFakeSsh()
     const { service } = await harness(() => Promise.resolve(undefined))
     const result = await service.submitJob({
       serverId: SERVER.id, command: 'python train.py', projectId: 'nope', workdir: '/home/ops/run',
@@ -288,7 +288,7 @@ describe('automatic metrics capture (#152)', () => {
   })
 
   it('drops the draft when the project was deleted while the job ran', async () => {
-    await stubFakeSsh()
+    stubFakeSsh()
     let reads = 0
     const { domain, service } = await harness(() => {
       reads += 1

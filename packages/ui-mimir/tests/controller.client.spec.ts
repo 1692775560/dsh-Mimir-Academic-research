@@ -983,14 +983,15 @@ describe('ResearchController remote jobs', () => {
 
   it('loads the job list once on ensureJobs, and submitJob refreshes it with a toast', async () => {
     let lists = 0
+    const submitJob = vi.fn(() => Promise.resolve(carried<ResearchSubmitJobResult>({
+      ok: true, value: { job: { ...JOB_RUNNING, status: 'queued' } },
+    })))
     const controller = new ResearchController(stubRemote({
       listJobs: () => {
         lists += 1
         return Promise.resolve(carried<ResearchListJobsResult>({ ok: true, value: { jobs: [JOB_RUNNING] } }))
       },
-      submitJob: () => Promise.resolve(carried<ResearchSubmitJobResult>({
-        ok: true, value: { job: { ...JOB_RUNNING, status: 'queued' } },
-      })),
+      submitJob,
     }))
     expect(controller.getSnapshot().jobs.status).toBe('cold')
     controller.ensureJobs()
@@ -1000,8 +1001,14 @@ describe('ResearchController remote jobs', () => {
     expect(controller.getSnapshot().jobs.list[0]?.id).toBe('job-1')
     controller.ensureJobs()
     expect(lists).toBe(1)
-    const failure = await controller.submitJob('srv-1', 'python train.py', 'exp-1')
+    const failure = await controller.submitJob('srv-1', 'python train.py', 'exp-1', {
+      projectId: 'p1', workdir: '/home/ops/run',
+    })
     expect(failure).toBeNull()
+    expect(submitJob).toHaveBeenCalledWith({
+      serverId: 'srv-1', command: 'python train.py', experimentId: 'exp-1',
+      projectId: 'p1', workdir: '/home/ops/run',
+    })
     await settle()
     expect(lists).toBe(2)
     expect(controller.getSnapshot().toasts.at(-1)).toMatchObject({ kind: 'success', copy: 'toast.jobSubmitted' })

@@ -115,6 +115,9 @@ export type {
  */
 export type ResearchRemote = TypertRemoteNamespaceMap['research']
 
+/** Optional workspace context forwarded from the remote-job form. */
+export type ResearchJobScope = Pick<Parameters<ResearchRemote['submitJob']>[0], 'projectId' | 'workdir'>
+
 /** Quiet period after the last keystroke before the draft autosaves. */
 export const AUTOSAVE_DEBOUNCE_MS = 800
 /** Quiet period after a successful save before the auto-compile fires. */
@@ -3751,9 +3754,15 @@ export class ResearchController implements HostObservable<ResearchView> {
    * @param experimentId - the experiment to link, when given.
    * @returns null on success, the settled failure otherwise.
    */
-  async submitJob(serverId: string, command: string, experimentId?: string): Promise<ResearchFailureView | null> {
+  async submitJob(serverId: string, command: string, experimentId?: string, scope?: ResearchJobScope): Promise<ResearchFailureView | null> {
     try {
-      const carried = await this.remote.submitJob({ serverId, command, experimentId })
+      const carried = await this.remote.submitJob({
+        serverId,
+        command,
+        ...(experimentId === undefined ? {} : { experimentId }),
+        ...(scope?.projectId === undefined ? {} : { projectId: scope.projectId }),
+        ...(scope?.workdir === undefined ? {} : { workdir: scope.workdir }),
+      })
       if (this.disposed) return null
       const result = unwrapRemote(carried)
       if (!result.ok) return result.failure

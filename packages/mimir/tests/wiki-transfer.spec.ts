@@ -7,7 +7,7 @@
  * validators in wiki-snapshot.ts. Memory-backed domain, no mocks.
  */
 
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -17,6 +17,7 @@ import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
 import { researchWikiDomainSpec } from '../src/store.ts'
 import { ResearchService } from '../src/service.ts'
+import { runWikiBackup } from '../src/backup.ts'
 import {
   buildWikiSnapshot, snapshotEnvelopeError, snapshotTables, tableRowsError,
   WIKI_EXCLUDED_TABLES, WIKI_SNAPSHOT_FORMAT, WIKI_SNAPSHOT_VERSION, WIKI_SNAPSHOT_MIN_VERSION,
@@ -237,6 +238,36 @@ describe('importWiki merge', () => {
 })
 
 describe('importWiki replace', () => {
+  it('preserves SSH credentials and original events when Wiki replacement rolls back', async () => {
+    const { domain, pool, service } = await harness()
+    const server = { ...SERVER, password: 'test-only-password' }
+    await domain.table('servers').put(server.id, server)
+    const original = await appendEvent(domain, {
+      actor: PANEL_ACTOR, action: 'compute.job.submitted',
+      refs: { serverId: server.id, jobId: 'j1' }, payload: { command: 'private fixture command' },
+    })
+    const snapshot = await exportOk(service)
+    expect(snapshot.tables.servers[0]?.password).toBeUndefined()
+    pool.failAfterSuccessfulWrites(1)
+    await expect(service.importWiki({ snapshot, mode: 'replace', confirmReplace: true }))
+      .rejects.toThrow('injected write failure')
+    expect(domain.table('servers').get(server.id)).toEqual(server)
+    expect(domain.table('events').get(original.id)).toEqual(original)
+  })
+
+  it('removes legacy job commands from Wiki export and scheduled backup', async () => {
+    const { domain, service, workspaceDir } = await harness()
+    const event = await appendEvent(domain, {
+      actor: PANEL_ACTOR, action: 'compute.job.submitted', refs: { jobId: 'j1' },
+      payload: { command: 'private fixture command', marker: 'keep' },
+    })
+    const snapshot = await exportOk(service)
+    expect(snapshot.tables.events.find(row => row.id === event.id)?.payload).toEqual({ marker: 'keep' })
+    const path = await runWikiBackup(domain, join(workspaceDir, 'backup'), 1)
+    expect(await readFile(path, 'utf8')).not.toContain('private fixture command')
+    expect(domain.table('events').get(event.id)).toEqual(event)
+  })
+
   it('treats an absent recovery journal in a missing workspace as a no-op', async () => {
     const { domain } = await harness()
     await expect(recoverPendingWikiImport({ domain, workspaceDir: join(tmpdir(), 'mimir-missing-workspace') }))

@@ -18,14 +18,15 @@
  * and the ordering question is answered on `(finishedAt, job id)`.
  */
 
-import { chmod, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi, afterEach } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Storage, { storageBackendServiceKey } from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
+import { registerJobFixture } from './helpers/process-fixture.ts'
 import { researchWikiDomainSpec } from '../src/store.ts'
 import { ResearchService } from '../src/service.ts'
 import type { ExperimentRecord, JobRecord } from '../src/types.ts'
@@ -52,29 +53,11 @@ async function harness() {
 const SERVER_INPUT = { name: 'gpu01', host: '127.0.0.1', port: 22, username: 'ops', note: '' }
 
 /**
- * Shim a fake `ssh` onto PATH: echoes the remote command, sleeps 0.5s when it
+ * Register a portable SSH child fixture: echoes the remote command, sleeps 0.5s when it
  * contains `mimir-slow`, and exits 3 when it contains `mimir-fail`.
- * @returns the cleanup; PATH restores via `vi.unstubAllEnvs`.
  */
-async function stubFakeSsh(): Promise<void> {
-  const binDir = await mkdtemp(join(tmpdir(), 'mimir-fake-ssh-'))
-  const script = [
-    '#!/bin/bash',
-    'while [ $# -gt 1 ]; do shift; done',
-    'echo "fake-ssh stdout: $1"',
-    'echo "fake-ssh stderr line" >&2',
-    'case "$1" in *mimir-fail*) exit 3 ;; esac',
-    // Deterministic completion order: `mimir-slow` (0.6s) always lands AFTER
-    // `mimir-defer` (0.25s), no matter which one was submitted first. A test
-    // that hopes for a natural race would flake on a fast machine.
-    'case "$1" in *mimir-slow*) sleep 0.6 ;; esac',
-    'case "$1" in *mimir-defer*) sleep 0.25 ;; esac',
-    'exit 0',
-    '',
-  ].join('\n')
-  await writeFile(join(binDir, 'ssh'), script)
-  await chmod(join(binDir, 'ssh'), 0o755)
-  vi.stubEnv('PATH', `${binDir}:${process.env.PATH ?? ''}`)
+function stubFakeSsh(): void {
+  registerJobFixture()
 }
 
 /** Poll listJobs until one job reaches a terminal status. */
@@ -90,8 +73,6 @@ async function settleJob(service: ResearchService, id: string): Promise<JobRecor
   throw new Error(`job ${id} did not settle`)
 }
 
-afterEach(() => { vi.unstubAllEnvs() })
-
 const EXPERIMENT: ExperimentRecord = Object.freeze({
   id: 'exp-224',
   projectId: 'proj-224',
@@ -103,7 +84,7 @@ const EXPERIMENT: ExperimentRecord = Object.freeze({
 
 async function linkedHarness() {
   const built = await harness()
-  await stubFakeSsh()
+  stubFakeSsh()
   const created = await built.service.saveServer({ server: SERVER_INPUT })
   if (!created.ok) throw new Error('create failed')
   await built.domain.table('experiments').put(EXPERIMENT.id, EXPERIMENT)

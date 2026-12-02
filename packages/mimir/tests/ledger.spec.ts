@@ -410,8 +410,8 @@ describe('ResearchService ledger wiring (panel actor)', () => {
     expect(submits).toHaveLength(1)
     expect(submits[0]).toMatchObject({
       refs: { jobId: submitted.value.job.id, serverId: server.value.server.id, experimentId: EXPERIMENT.id },
-      payload: { command: 'echo settle-me' },
     })
+    expect(submits[0]?.payload).toEqual({})
     // Wait for the background settle (a closed port / absent ssh fails fast).
     const deadline = Date.now() + 20_000
     let settled: EventRecord | undefined

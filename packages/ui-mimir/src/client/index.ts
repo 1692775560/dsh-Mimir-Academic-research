@@ -381,7 +381,7 @@ function panelApply(ctx: ClientContext): void {
       checkAllServers: () => { void controller.checkAllServers() },
       ensureJobs: () => { controller.ensureJobs() },
       refreshJobs: () => { controller.refreshJobs() },
-      submitJob: (serverId, command, experimentId) => controller.submitJob(serverId, command, experimentId),
+      submitJob: (serverId, command, experimentId, scope) => controller.submitJob(serverId, command, experimentId, scope),
       deleteJob: (id) => controller.deleteJob(id),
       ensureBibliography: (projectId) => { controller.ensureBibliography(projectId) },
       reloadBibliography: () => { controller.reloadBibliography() },

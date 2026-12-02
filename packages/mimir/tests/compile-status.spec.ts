@@ -4,10 +4,10 @@
  * on disk must read as "compiled in a previous session" (`ok`, unobserved)
  * instead of "not compiled", a project without any PDF stays `idle`, and a
  * live compile settles with `observed: true`, overriding the backfill.
- * Real memory-backed domain, real temp workspace, a fake latexmk — no mocks.
+ * Real memory-backed domain, real temp workspace, and a latexmk process fixture.
  */
 
-import { chmod, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -15,6 +15,7 @@ import { Context } from '@deepseek-ai/cordis'
 import Storage, { storageBackendServiceKey } from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
+import { registerProcessFixture } from './helpers/process-fixture.ts'
 import { researchWikiDomainSpec } from '../src/store.ts'
 import { ResearchService } from '../src/service.ts'
 import type { ProjectRecord } from '../src/types.ts'
@@ -50,13 +51,8 @@ const PROJECT: ProjectRecord = {
 const MAIN_TEX = '\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n'
 
 /** Write a fake latexmk that "produces" main.pdf and exits 0. */
-async function fakeLatexmk(dir: string): Promise<string> {
-  const binDir = join(dir, 'bin')
-  await mkdir(binDir, { recursive: true })
-  const executable = join(binDir, 'latexmk')
-  await writeFile(executable, '#!/bin/sh\nprintf %s fake-pdf > main.pdf\nexit 0\n', 'utf8')
-  await chmod(executable, 0o755)
-  return executable
+function fakeLatexmk(dir: string): string {
+  return registerProcessFixture(join(dir, 'latexmk'), "require('node:fs').writeFileSync('main.pdf', 'fake-pdf')")
 }
 
 describe('compile status across restarts (#221)', () => {
@@ -67,7 +63,7 @@ describe('compile status across restarts (#221)', () => {
   })
 
   it('reports idle for a project with no PDF and no observed compile', async () => {
-    const engine = await fakeLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')))
+    const engine = fakeLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')))
     const env = await harness(engine)
     workspaceDir = env.workspaceDir
     await env.domain.table('projects').put(PROJECT.id, PROJECT)
@@ -81,7 +77,7 @@ describe('compile status across restarts (#221)', () => {
   })
 
   it('backfills an unobserved ok view from an on-disk PDF after a restart', async () => {
-    const engine = await fakeLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')))
+    const engine = fakeLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')))
     const first = await harness(engine)
     workspaceDir = first.workspaceDir
     await first.domain.table('projects').put(PROJECT.id, PROJECT)
@@ -106,7 +102,7 @@ describe('compile status across restarts (#221)', () => {
   })
 
   it('marks a compile settled in this process as observed, overriding the backfill', async () => {
-    const engine = await fakeLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')))
+    const engine = fakeLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')))
     const env = await harness(engine)
     workspaceDir = env.workspaceDir
     await env.domain.table('projects').put(PROJECT.id, PROJECT)
@@ -122,7 +118,7 @@ describe('compile status across restarts (#221)', () => {
   })
 
   it('still rejects unknown projects without touching the status map', async () => {
-    const engine = await fakeLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')))
+    const engine = fakeLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')))
     const env = await harness(engine)
     workspaceDir = env.workspaceDir
     await expect(env.service.getCompileStatus({ projectId: 'missing' }))

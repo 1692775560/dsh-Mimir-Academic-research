@@ -8,14 +8,15 @@
  * is a PATH-shimmed fake that captures its argv and the askpass env vars.
  */
 
-import { chmod, mkdtemp, readFile, writeFile, access } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile, access } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi, afterEach } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Storage, { storageBackendServiceKey } from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
+import { registerProcessFixture } from './helpers/process-fixture.ts'
 import { researchWikiDomainSpec } from '../src/store.ts'
 import { ResearchService } from '../src/service.ts'
 import type { JobRecord, ServerInput } from '../src/types.ts'
@@ -41,8 +42,6 @@ async function harness() {
 
 const SERVER_INPUT: ServerInput = { name: 'gpu01', host: '127.0.0.1', port: 22, username: 'ops', note: '' }
 const PASSWORD = 'S3cret! with spaces & $hell'
-
-afterEach(() => { vi.unstubAllEnvs() })
 
 /** Create a server with the password; returns the stored record's id. */
 async function createWithPassword(service: ResearchService, password = PASSWORD): Promise<string> {
@@ -120,29 +119,15 @@ describe('saveServer password semantics (#263)', () => {
 })
 
 /**
- * Shim a fake `ssh` onto PATH that captures its full argv plus the askpass
- * hand-off env vars to `$MIMIR_SSH_CAPTURE`, then succeeds. PATH restores
- * via `vi.unstubAllEnvs`.
+ * Register an SSH process that records argv and the askpass environment.
  */
-async function stubCapturingSsh(capturePath: string): Promise<void> {
-  const binDir = await mkdtemp(join(tmpdir(), 'mimir-fake-ssh-pw-'))
-  const script = [
-    '#!/bin/bash',
-    '{',
-    '  echo "argv:"',
-    '  printf \'%s\\n\' "$@"',
-    '  echo "env:"',
-    '  printf \'SSH_ASKPASS=%s\\n\' "${SSH_ASKPASS-unset}"',
-    '  printf \'SSH_ASKPASS_REQUIRE=%s\\n\' "${SSH_ASKPASS_REQUIRE-unset}"',
-    '  printf \'MIMIR_SSH_ASKPASS_PASSWORD=%s\\n\' "${MIMIR_SSH_ASKPASS_PASSWORD-unset}"',
-    `} > ${JSON.stringify(capturePath)}`,
-    'echo "fake-ssh stdout"',
-    'exit 0',
-    '',
-  ].join('\n')
-  await writeFile(join(binDir, 'ssh'), script)
-  await chmod(join(binDir, 'ssh'), 0o755)
-  vi.stubEnv('PATH', `${binDir}:${process.env.PATH ?? ''}`)
+function stubCapturingSsh(capturePath: string): void {
+  registerProcessFixture('ssh', `
+const vars = ['SSH_ASKPASS', 'SSH_ASKPASS_REQUIRE', 'MIMIR_SSH_ASKPASS_PASSWORD'];
+const lines = ['argv:', ...process.argv.slice(1), 'env:', ...vars.map(key => key + '=' + (process.env[key] ?? 'unset'))];
+require('node:fs').writeFileSync(${JSON.stringify(capturePath)}, lines.join('\\n') + '\\n');
+console.log('fake-ssh stdout');
+`)
 }
 
 /** Submit one job and wait for its terminal record; returns it. */
@@ -163,7 +148,7 @@ async function runToSettled(service: ResearchService, serverId: string, command:
 describe('ssh password hand-off (#263)', () => {
   it('passes the password through the askpass environment, never argv, and cleans the helper up', async () => {
     const capture = join(await mkdtemp(join(tmpdir(), 'mimir-ssh-capture-')), 'capture.txt')
-    await stubCapturingSsh(capture)
+    stubCapturingSsh(capture)
     const { service } = await harness()
     const id = await createWithPassword(service)
     const job = await runToSettled(service, id, 'echo hello')
@@ -186,7 +171,7 @@ describe('ssh password hand-off (#263)', () => {
 
   it('keeps the batch-mode key-auth call untouched when no password is stored', async () => {
     const capture = join(await mkdtemp(join(tmpdir(), 'mimir-ssh-capture-')), 'capture.txt')
-    await stubCapturingSsh(capture)
+    stubCapturingSsh(capture)
     const { service } = await harness()
     const created = await service.saveServer({ server: SERVER_INPUT })
     if (!created.ok) throw new Error('create failed')
