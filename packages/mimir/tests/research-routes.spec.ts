@@ -71,7 +71,7 @@ async function bootRoutes(): Promise<{
   const ctx = new Context()
   await ctx.plugin(CommandRuntime)
   await ctx.plugin(SystemPrompt)
-  await ctx.plugin(ToolRuntime, { mode: 'native' })
+  await ctx.plugin(ToolRuntime)
   await ctx.plugin(Storage)
   const backend = new MemoryStorageBackend(new MemoryMediaPool())
   ctx.storage.backend.register('memory', backend)

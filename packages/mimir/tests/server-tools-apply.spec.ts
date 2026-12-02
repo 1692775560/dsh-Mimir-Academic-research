@@ -16,7 +16,9 @@ import { join } from 'node:path'
 import { describe, expect, it, vi, afterEach } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
+import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import * as nativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import { ToolRuntime } from '@deepseek-ai/dsh-tools'
 import Storage, { storageBackendServiceKey } from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
@@ -57,7 +59,8 @@ async function bootComposition(): Promise<{ ctx: Context; service: ResearchServi
   const ctx = new Context()
   await ctx.plugin(CommandRuntime)
   await ctx.plugin(SystemPrompt)
-  await ctx.plugin(ToolRuntime, { mode: 'native' })
+  await ctx.plugin(ToolRuntime)
+  await ctx.plugin(nativeToolExecutor)
   await ctx.plugin(Storage)
   const backend = new MemoryStorageBackend(new MemoryMediaPool())
   ctx.storage.backend.register('memory', backend)
@@ -87,6 +90,17 @@ async function bootComposition(): Promise<{ ctx: Context; service: ResearchServi
   return { ctx, service }
 }
 
+/** Dispatch one modeled tool call through the host's native executor. */
+async function executeTool(ctx: Context, name: string, args: Record<string, string>) {
+  const batch = await ctx.tools.execute({
+    calls: [{ type: 'tool-call', id: ToolCallId(`server-tools-test:${name}`), name, arguments: JSON.stringify(args) }],
+    signal: new AbortController().signal,
+  })
+  const result = batch.results[0]?.result
+  if (result === undefined) throw new Error(`no result for ${name}`)
+  return result
+}
+
 describe('server_* tools registered by apply()', () => {
   it('exposes all four tools to the model registry', async () => {
     const { ctx } = await bootComposition()
@@ -105,12 +119,7 @@ describe('server_* tools registered by apply()', () => {
     if (!created.ok) throw new Error('create failed')
     const serverId = created.value.server.id
 
-    const submit = await ctx.tools.execute({
-      callId: 'server-tools-test:submit',
-      name: 'server_submit_job',
-      arguments: { server_id: serverId, command: 'hostname' },
-      signal: new AbortController().signal,
-    })
+    const submit = await executeTool(ctx, 'server_submit_job', { server_id: serverId, command: 'hostname' })
     expect(submit.isError).toBe(false)
     const text = submit.content.map(block => (block as { text?: string }).text ?? '').join('')
     const jobId = (JSON.parse(text) as { job?: { id: string } }).job?.id
@@ -127,12 +136,7 @@ describe('server_* tools registered by apply()', () => {
       server: { name: 'gpu02', host: '10.0.0.2', port: 22, username: 'ops', note: '', tags: ['a'] },
     })
     if (!created.ok) throw new Error('create failed')
-    const list = await ctx.tools.execute({
-      callId: 'server-tools-test:list',
-      name: 'server_list',
-      arguments: {},
-      signal: new AbortController().signal,
-    })
+    const list = await executeTool(ctx, 'server_list', {})
     expect(list.isError).toBe(false)
     const text = list.content.map(block => (block as { text?: string }).text ?? '').join('')
     const servers = (JSON.parse(text) as { servers: ServerRecord[] }).servers

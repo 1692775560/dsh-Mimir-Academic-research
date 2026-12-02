@@ -10,8 +10,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-// Declaration merge only: makes ctx.subagents visible for the reviewer start.
-import type {} from '@deepseek-ai/dsh-subagent'
+import type { SubagentActivation, SubagentActivationSpec } from '@deepseek-ai/dsh-subagent'
 import type { ObjectJsonSchema } from '@deepseek-ai/dsh-tools'
 import type { ResearchWikiDomain } from './store.ts'
 import type { ReviewIssue, ReviewRound } from './types.ts'
@@ -81,6 +80,49 @@ const REVIEWER_PERSONA = 'You are a strict, hostile conference reviewer. Your jo
   + 'what a document asserts and what it demonstrates. You never praise. You never trust the author\'s '
   + 'self-assessment; you read the listed files yourself and judge only what is on the page.'
 
+type ReviewerActivation = Pick<SubagentActivation, 'result' | 'dispose'>
+type LegacyReviewerTask = Pick<SubagentActivationSpec, 'prompt' | 'parent' | 'outputSchema'> & {
+  readonly persona: string
+}
+type LegacyReviewerRuntime = {
+  start?: (provider: string, spec: LegacyReviewerTask & Pick<SubagentActivationSpec, 'label' | 'signal'>) => Promise<ReviewerActivation>
+  startActivation?: (spec: Pick<SubagentActivationSpec, 'provider' | 'label' | 'signal' | 'delivery'> & {
+    readonly request: LegacyReviewerTask
+  }) => Promise<ReviewerActivation>
+}
+
+/** Keep the old reviewer persona where supported and use the new task shape elsewhere. */
+function startReviewer(
+  subagents: Context['subagents'],
+  provider: string,
+  request: ReviewRequest,
+  signal: AbortSignal,
+  usesPersona: boolean,
+): Promise<ReviewerActivation> {
+  const label = `research review: ${request.scope}`
+  const prompt = reviewerPrompt(request)
+  const task = {
+    parent: request.parent,
+    outputSchema: VERDICT_SCHEMA,
+  }
+  if (usesPersona) {
+    const legacy = subagents as unknown as LegacyReviewerRuntime
+    const legacyTask: LegacyReviewerTask = {
+      ...task, prompt: [{ type: 'text', text: prompt }], persona: REVIEWER_PERSONA,
+    }
+    // The 0.2.0 RC uses start; 0.2.1 prereleases nest the task in startActivation.
+    if (legacy.startActivation !== undefined) {
+      return legacy.startActivation({ provider, label, signal, delivery: 'caller', request: legacyTask })
+    }
+    if (legacy.start !== undefined) return legacy.start(provider, { ...legacyTask, label, signal })
+    throw new Error(`research reviewer provider '${provider}' cannot start a child`)
+  }
+  return subagents.startActivation({
+    ...task, provider, label, signal, delivery: 'caller',
+    prompt: [{ type: 'text', text: `${REVIEWER_PERSONA}\n\n${prompt}` }],
+  })
+}
+
 /** Build the reviewer prompt: paths and scope only — independence by construction. */
 function reviewerPrompt(request: ReviewRequest): string {
   return [
@@ -136,8 +178,9 @@ export function renderReviewRound(round: ReviewRound): string {
 /**
  * Run one independent review round and record it.
  *
- * The reviewer provider must be registered, support structured output and
- * personas, and not inherit parent context; a provider failing any of these
+ * The reviewer provider must be registered, support structured output, and
+ * not inherit parent context. Hosts with persona overrides must support them;
+ * a provider failing any of these
  * rejects with a named reason. A child that ends abnormally, times out
  * (`options.timeoutMs` per attempt), or returns no structured verdict gets
  * ONE fresh retry with a new reviewer child; a round still failing after the
@@ -166,7 +209,8 @@ export async function runReview(
   if (!provider.capabilities.outputSchema) {
     throw new Error(`research reviewer provider '${options.provider}' does not support structured output`)
   }
-  if (!provider.capabilities.persona) {
+  const usesPersona = 'persona' in provider.capabilities
+  if (usesPersona && provider.capabilities.persona !== true) {
     throw new Error(`research reviewer provider '${options.provider}' does not support personas`)
   }
   if (provider.inheritsParentContext) {
@@ -179,20 +223,7 @@ export async function runReview(
 
   /** One reviewer attempt: start a fresh child, await its verdict, always dispose. */
   const attemptOnce = async (signal: AbortSignal): Promise<ReviewRound> => {
-    const activation = await ctx.subagents.startActivation({
-      provider: options.provider,
-      label: `research review: ${request.scope}`,
-      // The verdict rides the result promise back to this loop; nothing is
-      // delivered into the calling agent's transcript by the runtime.
-      delivery: 'caller',
-      signal,
-      request: {
-        prompt: [{ type: 'text', text: reviewerPrompt(request) }],
-        parent: request.parent,
-        outputSchema: VERDICT_SCHEMA,
-        persona: REVIEWER_PERSONA,
-      },
-    })
+    const activation = await startReviewer(ctx.subagents, options.provider, request, signal, usesPersona)
     try {
       const result = await activation.result
       if (result.stopReason !== 'completed') {
