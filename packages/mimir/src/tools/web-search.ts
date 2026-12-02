@@ -11,11 +11,11 @@ import { execFile } from 'node:child_process'
 import type { ExecFileException } from 'node:child_process'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { installCommandFor, detectPackageManager } from '../pm-detect.ts'
+import { detectPackageManagerFromPath, installCommandFor } from '../pm-detect.ts'
 
 /** Install hint carried in every missing-CLI error, tuned to the detected PM. */
 function installGuidance(): string {
-  const command = installCommandFor(detectPackageManager())
+  const command = installCommandFor(detectPackageManagerFromPath())
   return ['Install the digdig CLI with ', command, ' and point it at a self-hosted SearXNG instance (`dg init`), or set search.command to the binary path.'].join('')
 }
 

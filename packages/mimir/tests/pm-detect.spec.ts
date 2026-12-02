@@ -5,16 +5,14 @@
  * PATH probe path is covered with a fake binary on PATH.
  */
 
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { delimiter, join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { detectPackageManager, detectPackageManagerFromPath, installCommandFor } from '../src/pm-detect.ts'
 
 const NPM_UA = 'npm/10.8.2 node/v22.14.0 linux x64'
 const PNPM_UA = 'pnpm/9.15.0 npm/? node/v22.14.0 linux x64'
-
-afterEach(() => vi.unstubAllEnvs())
 
 describe('detectPackageManager', () => {
   it('classifies npm by its user agent', () => {
@@ -35,29 +33,26 @@ describe('detectPackageManager', () => {
 })
 
 describe('detectPackageManagerFromPath', () => {
+  const extension = process.platform === 'win32' ? '.cmd' : ''
+  let bin: string
+
+  beforeEach(async () => { bin = await mkdtemp(join(tmpdir(), 'mimir-pm-')) })
+  afterEach(async () => { await rm(bin, { recursive: true, force: true }) })
+
   it('falls back to pnpm on PATH when the env hint is absent', async () => {
-    const bin = await mkdtemp(join(tmpdir(), 'mimir-pm-'))
-    const { chmod } = await import('node:fs/promises')
-    await writeFile(join(bin, 'pnpm'), '#!/bin/sh\necho pnpm\n')
-    await writeFile(join(bin, 'npm'), '#!/bin/sh\necho npm\n')
-    await chmod(join(bin, 'pnpm'), 0o755)
-    await chmod(join(bin, 'npm'), 0o755)
-    const PATH = `${bin}:/usr/bin:/bin`
-    expect(await detectPackageManagerFromPath({ npm_config_user_agent: undefined as never, PATH })).toBe('pnpm')
+    await writeFile(join(bin, `pnpm${extension}`), '')
+    await writeFile(join(bin, `npm${extension}`), '')
+    const PATH = [join(bin, 'missing'), bin].join(delimiter)
+    expect(detectPackageManagerFromPath({ PATH })).toBe('pnpm')
   })
 
   it('falls back to npm when only npm is on PATH', async () => {
-    const bin = await mkdtemp(join(tmpdir(), 'mimir-pm-'))
-    const { chmod } = await import('node:fs/promises')
-    await writeFile(join(bin, 'npm'), '#!/bin/sh\necho npm\n')
-    await chmod(join(bin, 'npm'), 0o755)
-    const PATH = `${bin}:/usr/bin:/bin`
-    expect(await detectPackageManagerFromPath({ npm_config_user_agent: undefined as never, PATH })).toBe('npm')
+    await writeFile(join(bin, `npm${extension}`), '')
+    expect(detectPackageManagerFromPath({ PATH: bin })).toBe('npm')
   })
 
-  it('stays unknown when neither is on PATH', async () => {
-    const PATH = '/nonexistent'
-    expect(await detectPackageManagerFromPath({ npm_config_user_agent: undefined as never, PATH })).toBe('unknown')
+  it('stays unknown when neither is on PATH', () => {
+    expect(detectPackageManagerFromPath({ PATH: bin })).toBe('unknown')
   })
 })
 
