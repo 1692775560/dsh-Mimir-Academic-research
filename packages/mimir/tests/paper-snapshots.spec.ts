@@ -8,7 +8,7 @@
  * domain, real temp workspace, and a portable latexmk process fixture.
  */
 
-import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -189,7 +189,7 @@ describe('ResearchService paper snapshots', () => {
     const entry = join(paperDir, 'main.tex')
     const first = join(paperDir, 'appendix.tex')
     const bib = join(paperDir, 'references.bib')
-    const failureTarget = join(paperDir, 'sections', 'intro.tex')
+    const failureTarget = await realpath(join(paperDir, 'sections', 'intro.tex'))
     await writeFile(first, 'captured appendix')
     const snapshot = await capturePaperSnapshot(join(workspaceDir, 'snapshots', PROJECT.id), paperDir)
     if (snapshot === undefined) throw new Error('failed to capture test snapshot')

@@ -147,7 +147,8 @@ test('remote job workdir is shown and validated for the selected project (#337)'
   await expect(workbench.getByText(/metrics\.jsonl.*Metrics QA/)).toBeVisible()
   const submit = workbench.getByRole('button', { name: /^提交任务$|^Submit job$/ })
   await expect(submit).toBeEnabled()
-  await testInfo.attach('jobs-workdir', { body: await page.screenshot(), contentType: 'image/png' })
+  const jobsSection = workbench.getByRole('heading', { name: /^远程任务$|^Remote jobs$/ }).locator('..')
+  await testInfo.attach('jobs-workdir', { body: await jobsSection.screenshot(), contentType: 'image/png' })
 
   await workdir.fill('relative/run')
   await submit.click()
