@@ -35,31 +35,34 @@ async function domainHarness(): Promise<ResearchWikiDomain> {
 
 /** One queued reviewer behavior: a settled result, or a per-signal responder. */
 type StartBehavior = SubagentResult | ((signal: AbortSignal) => Promise<SubagentResult>)
+type ReviewerApi = 'start' | 'nested activation' | 'flat activation'
 
 /** A stubbed ctx.subagents whose starts play back the queued behaviors. */
-function fakeSubagents(behaviors: StartBehavior[]): {
+function fakeSubagents(behaviors: StartBehavior[], api: ReviewerApi): {
   runtime: SubagentRuntime
-  starts: { signal: AbortSignal }[]
+  starts: { signal: AbortSignal; spec: unknown }[]
 } {
-  const starts: { signal: AbortSignal }[] = []
+  const starts: { signal: AbortSignal; spec: unknown }[] = []
   const provider = {
     name: 'spawn',
-    capabilities: { outputSchema: true, persona: true },
+    capabilities: api === 'flat activation' ? { outputSchema: true } : { outputSchema: true, persona: true },
     inheritsParentContext: false,
+  }
+  const start = (spec: { signal: AbortSignal; provider?: string }) => {
+    starts.push({ signal: spec.signal, spec })
+    const behavior = behaviors[starts.length - 1]
+    if (behavior === undefined) throw new Error('unexpected extra reviewer start')
+    const result = typeof behavior === 'function' ? behavior(spec.signal) : Promise.resolve(behavior)
+    return Promise.resolve({
+      childId: `run-${starts.length}`,
+      result,
+      dispose: () => Promise.resolve(),
+    } as unknown as SubagentActivation)
   }
   const runtime = {
     getProvider: (name: string) => (name === 'spawn' ? provider : undefined),
-    startActivation: (spec: { signal: AbortSignal }) => {
-      starts.push({ signal: spec.signal })
-      const behavior = behaviors[starts.length - 1]
-      if (behavior === undefined) throw new Error('unexpected extra reviewer start')
-      const result = typeof behavior === 'function' ? behavior(spec.signal) : Promise.resolve(behavior)
-      return Promise.resolve({
-        childId: `run-${starts.length}`,
-        result,
-        dispose: () => Promise.resolve(),
-      } as unknown as SubagentActivation)
-    },
+    ...(api === 'start' ? { start: (name: string, spec: { signal: AbortSignal }) => start({ ...spec, provider: name }) }
+      : { startActivation: start }),
   }
   return { runtime: runtime as unknown as SubagentRuntime, starts }
 }
@@ -93,9 +96,9 @@ const untilAbort = (signal: AbortSignal): Promise<SubagentResult> => new Promise
 })
 
 describe('runReview (#246)', () => {
-  async function harness(behaviors: StartBehavior[], timeoutMs = 60_000) {
+  async function harness(behaviors: StartBehavior[], timeoutMs = 60_000, api: ReviewerApi = 'flat activation') {
     const domain = await domainHarness()
-    const { runtime, starts } = fakeSubagents(behaviors)
+    const { runtime, starts } = fakeSubagents(behaviors, api)
     const ctx = { subagents: runtime } as unknown as Context
     const followups: UserMessage[] = []
     const parent = { followup: (message: UserMessage): void => { followups.push(message) } } as unknown as Agent
@@ -103,6 +106,20 @@ describe('runReview (#246)', () => {
     const signal = new AbortController().signal
     return { ctx, domain, parent, followups, starts, reviewer, signal }
   }
+
+  it.each<ReviewerApi>(['start', 'nested activation', 'flat activation'])('passes the review task through %s', async (api) => {
+    const { ctx, domain, parent, starts, reviewer, signal } = await harness([PASS], undefined, api)
+    await expect(runReview(ctx, domain, reviewer, {
+      parent, paths: ['/tmp/PLAN.md'], scope: 'PLAN.md', signal,
+    })).resolves.toMatchObject({ status: 'completed' })
+
+    const persona = expect.stringContaining('strict, hostile conference reviewer')
+    const task = { parent, outputSchema: expect.objectContaining({ type: 'object' }) }
+    const spec = api === 'nested activation' ? { request: { ...task, persona }, delivery: 'caller' }
+      : api === 'start' ? { ...task, persona }
+        : { ...task, delivery: 'caller', prompt: [{ type: 'text', text: persona }] }
+    expect(starts[0]?.spec).toMatchObject({ provider: 'spawn', ...spec })
+  })
 
   it('settles a completed verdict, counts the round, and hands WARN back for revision', async () => {
     const { ctx, domain, parent, followups, starts, reviewer, signal } = await harness([WARN])
