@@ -123,3 +123,33 @@ test('a saved project survives a full page reload (#240 business loop)', async (
   await reloaded.getByRole('tab', { name: /总览|Overview/ }).first().click()
   await expect(reloaded.getByText(projectName).first()).toBeVisible({ timeout: 30_000 })
 })
+
+test('remote job workdir is shown and validated for the selected project (#337)', async ({ page }, testInfo) => {
+  const workbench = await openWorkbench(page)
+  await workbench.getByRole('tab', { name: /总览|Overview/ }).first().click()
+  const projectName = 'Metrics QA'
+  await workbench.getByRole('button', { name: /新建项目|New project/ }).first().click()
+  await workbench.getByRole('textbox', { name: /新建项目|New project/ }).first().fill(projectName)
+  await workbench.getByRole('button', { name: /^创建$|^Create$/ }).first().click()
+  await expect(workbench.getByText(projectName).first()).toBeVisible()
+  const more = workbench.getByRole('tab', { name: /更多|More/ }).first()
+  if (await more.count() > 0) await more.click()
+  await workbench.getByRole('tab', { name: /^服务器|^Servers/ }).first().click()
+  await workbench.getByRole('button', { name: /添加服务器|Add server/ }).click()
+  await workbench.getByPlaceholder(/gpu01/).fill('QA server')
+  await workbench.getByPlaceholder(/gpu\.example\.com/).fill('127.0.0.1')
+  await workbench.getByPlaceholder(/SSH login user|SSH 登录用户/).fill('qa')
+  await workbench.getByRole('button', { name: /^保存$|^Save$/ }).click()
+
+  const workdir = workbench.getByRole('textbox', { name: /远程工作目录|Remote working directory/ })
+  await workdir.fill('/home/qa/run')
+  await workbench.getByRole('textbox', { name: /^命令$|^Command$/ }).fill('pwd')
+  await expect(workbench.getByText(/metrics\.jsonl.*Metrics QA/)).toBeVisible()
+  const submit = workbench.getByRole('button', { name: /^提交任务$|^Submit job$/ })
+  await expect(submit).toBeEnabled()
+  await testInfo.attach('jobs-workdir', { body: await page.screenshot(), contentType: 'image/png' })
+
+  await workdir.fill('relative/run')
+  await submit.click()
+  await expect(workbench.getByRole('alert').filter({ hasText: /workdir.*absolute/ })).toBeVisible()
+})
