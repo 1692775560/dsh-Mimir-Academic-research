@@ -45,11 +45,15 @@ describe('whichOnPath', () => {
   it('finds an executable in one PATH entry and misses absent ones', async () => {
     const bin = await mkdtemp(join(tmpdir(), 'mimir-which-'))
     await writeFile(join(bin, 'rsvg-convert'), '#!/bin/sh\n', { mode: 0o755 })
-    await writeFile(join(bin, 'not-executable'), '#!/bin/sh\n', { mode: 0o644 })
     await expect(whichOnPath('rsvg-convert', bin)).resolves.toBe(join(bin, 'rsvg-convert'))
     await expect(whichOnPath('inkscape', bin)).resolves.toBeNull()
-    await expect(whichOnPath('not-executable', bin)).resolves.toBeNull()
     await expect(whichOnPath('rsvg-convert', '')).resolves.toBeNull()
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('ignores a file without execute permission', async () => {
+    const bin = await mkdtemp(join(tmpdir(), 'mimir-which-permissions-'))
+    await writeFile(join(bin, 'not-executable'), '#!/bin/sh\n', { mode: 0o644 })
+    await expect(whichOnPath('not-executable', bin)).resolves.toBeNull()
   })
 
   it('scans PATH entries in order', async () => {

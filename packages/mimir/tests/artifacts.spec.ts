@@ -10,6 +10,7 @@ import { chmod, mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/pro
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { canCreateSymlink } from './helpers/symlink-capability.ts'
 import {
   isArtifactName, isFigureFile, listPaperFigures, readWorkspaceArtifact,
 } from '../src/artifacts.ts'
@@ -79,13 +80,13 @@ describe('artifact and figure file operations', () => {
     expect(figures[0]).toMatchObject({ name: 'teaser.png', sizeBytes: 3 })
   })
 
-  it('never follows a symlinked figures/ subdirectory (#255 scan boundary)', async () => {
+  it.skipIf(!canCreateSymlink())('never follows a symlinked figures/ subdirectory (#255 scan boundary)', async () => {
     const outside = await mkdtemp(join(tmpdir(), 'research-figures-outside-'))
     try {
       await writeFile(join(outside, 'escaped.png'), 'png', 'utf8')
       await mkdir(join(dir, 'figures'), { recursive: true })
       await writeFile(join(dir, 'figures', 'real.png'), 'png', 'utf8')
-      await symlink(outside, join(dir, 'figures', 'linked'))
+      await symlink(outside, join(dir, 'figures', 'linked'), 'dir')
       const figures = await listPaperFigures(dir)
       expect(figures.map(figure => figure.relPath)).toEqual(['figures/real.png'])
     } finally {
@@ -93,7 +94,7 @@ describe('artifact and figure file operations', () => {
     }
   })
 
-  it('skips an unreadable figure file instead of failing the listing (#255)', async () => {
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('skips an unreadable figure file instead of failing the listing (#255)', async () => {
     // stat needs the search bit on the containing directory: a listable but
     // non-searchable subdir makes its files un-stat-able (EACCES).
     const blocked = join(dir, 'figures', 'noexec')

@@ -992,6 +992,7 @@ export function ResearchPanel({
         )}
         {activeTab === 'servers' && (
           <ServersView
+            project={selectedProject}
             servers={servers}
             checks={serverChecks}
             ensureServers={ensureServers}

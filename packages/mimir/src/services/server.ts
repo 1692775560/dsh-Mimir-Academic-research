@@ -650,7 +650,7 @@ export async function submitJob(
       serverId: server.id,
       ...(request.experimentId === undefined ? {} : { experimentId: request.experimentId }),
     },
-    payload: { command: command.slice(0, 200) },
+    payload: {},
   })
   // Register ownership before yielding so deletion can cancel the queued race.
   const abort = new AbortController()
@@ -771,7 +771,10 @@ async function runJob(
     return
   }
   let settled: JobRecord
-  const invocation = await sshInvocation(server, running.command)
+  const command = running.workdir === undefined
+    ? running.command
+    : `cd -- ${shellQuote(running.workdir)} && ${running.command}`
+  const invocation = await sshInvocation(server, command)
   try {
     const { stdout, stderr } = await execFileAsync('ssh', [...invocation.args], {
       timeout: deps.jobs?.timeoutMs ?? SSH_JOB_TIMEOUT_MS,
@@ -1080,11 +1083,9 @@ function isOlderThanRecordedOutcome(existing: ExperimentRecord, outcome: Experim
  * First invalid-input message for one remote workdir, or null when it is
  * usable (#152).
  *
- * The workdir is the only submit-time field that ends up inside a remote
- * command line, so it is held to a whitelist rather than escaped: letters,
- * digits, dot, dash, underscore and slash, absolute, no `..` segment. A
- * directory whose name needs a space or a quote simply does not get automatic
- * capture — the alternative is a quoting bug in exchange for a nicer path.
+ * The workdir is used for the remote command and metrics path. Its existing
+ * absolute-path whitelist limits it to letters, digits, dot, dash, underscore
+ * and slash, with no `..` segment.
  * @param workdir - the candidate directory, as the caller wrote it.
  * @returns the rejection message, or null when valid.
  */

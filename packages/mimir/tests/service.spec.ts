@@ -9,7 +9,7 @@
  * sockets — no mocks (the arXiv API itself is stubbed at `fetch`).
  */
 
-import { chmod, mkdtemp, mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:net'
@@ -20,6 +20,7 @@ import { writeFileAtomic, withFileLock } from '@deepseek-ai/dsh-atomic-write'
 import Storage, { storageBackendServiceKey } from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
+import { registerProcessFixture } from './helpers/process-fixture.ts'
 import { researchWikiDomainSpec } from '../src/store.ts'
 import { ResearchService } from '../src/service.ts'
 import type { ResearchServiceConfig } from '../src/service.ts'
@@ -366,7 +367,7 @@ describe('ResearchService.checkServer', () => {
     await new Promise<void>((resolveListen) => { listener.listen(0, '127.0.0.1', resolveListen) })
     try {
       const port = (listener.address() as AddressInfo).port
-      await stubFakeSshForGpuProbe()
+      stubFakeSshForGpuProbe()
       const { service } = await harness()
       // The fake ssh exits 3 (a remote command failure, not a session
       // failure) when the login user names the gpu-fail marker.
@@ -392,7 +393,7 @@ describe('ResearchService.checkServer', () => {
     await new Promise<void>((resolveListen) => { listener.listen(0, '127.0.0.1', resolveListen) })
     try {
       const port = (listener.address() as AddressInfo).port
-      await stubFakeSshForGpuProbe()
+      stubFakeSshForGpuProbe()
       const { service } = await harness()
       const created = await service.saveServer({
         server: { ...SERVER_INPUT, host: '127.0.0.1', port },
@@ -418,7 +419,7 @@ describe('ResearchService.checkServer', () => {
     await new Promise<void>((resolveListen) => { listener.listen(0, '127.0.0.1', resolveListen) })
     try {
       const port = (listener.address() as AddressInfo).port
-      await stubFakeSshWithMalformedGpuRow()
+      stubFakeSshWithMalformedGpuRow()
       const { service } = await harness()
       const created = await service.saveServer({
         server: { ...SERVER_INPUT, host: '127.0.0.1', port },
@@ -442,7 +443,7 @@ describe('ResearchService.checkServer', () => {
     await new Promise<void>((resolveListen) => { listener.listen(0, '127.0.0.1', resolveListen) })
     try {
       const port = (listener.address() as AddressInfo).port
-      await stubFakeSshWithEmptyGpuFields()
+      stubFakeSshWithEmptyGpuFields()
       const { service } = await harness()
       const created = await service.saveServer({
         server: { ...SERVER_INPUT, host: '127.0.0.1', port },
@@ -464,25 +465,17 @@ describe('ResearchService.checkServer', () => {
 })
 
 /**
- * Shim a fake `ssh` onto PATH for the GPU-stage checkServer tests: it prints
+ * Register a portable SSH child fixture for the GPU-stage checkServer tests: it prints
  * one `nvidia-smi` CSV row, or exits 3 (a remote command failure, distinct
  * from the ssh session's own 255) when the login user names `gpu-fail`.
- * PATH restores via `vi.unstubAllEnvs`.
  */
-async function stubFakeSshForGpuProbe(): Promise<void> {
-  const binDir = await mkdtemp(join(tmpdir(), 'mimir-fake-ssh-gpu-'))
-  const script = [
-    '#!/bin/bash',
-    'for arg in "$@"; do',
-    '  case "$arg" in *gpu-fail@*) echo "nvidia-smi exploded" >&2; exit 3 ;; esac',
-    'done',
-    'echo "Fake GPU 0, 37, 2048, 24576"',
-    'exit 0',
-    '',
-  ].join('\n')
-  await writeFile(join(binDir, 'ssh'), script)
-  await chmod(join(binDir, 'ssh'), 0o755)
-  vi.stubEnv('PATH', `${binDir}:${process.env.PATH ?? ''}`)
+function stubFakeSshForGpuProbe(): void {
+  registerProcessFixture('ssh', `
+if (process.argv.some(arg => arg.includes('gpu-fail@'))) {
+  console.error('nvidia-smi exploded');
+  process.exitCode = 3;
+} else console.log('Fake GPU 0, 37, 2048, 24576');
+`)
 }
 
 /**
@@ -490,19 +483,12 @@ async function stubFakeSshForGpuProbe(): Promise<void> {
  * one well-formed row with rows whose numbers parse to NaN/Infinity (#236):
  * only the well-formed row may land in the view.
  */
-async function stubFakeSshWithMalformedGpuRow(): Promise<void> {
-  const binDir = await mkdtemp(join(tmpdir(), 'mimir-fake-ssh-gpu-nan-'))
-  const script = [
-    '#!/bin/bash',
-    'echo "Fake GPU 0, NaN, 2048, 24576"',
-    'echo "Fake GPU 1, 12, 1024, 24576"',
-    'echo "Fake GPU 2, 40, Infinity, 24576"',
-    'exit 0',
-    '',
-  ].join('\n')
-  await writeFile(join(binDir, 'ssh'), script)
-  await chmod(join(binDir, 'ssh'), 0o755)
-  vi.stubEnv('PATH', `${binDir}:${process.env.PATH ?? ''}`)
+function stubFakeSshWithMalformedGpuRow(): void {
+  registerProcessFixture('ssh', `
+console.log('Fake GPU 0, NaN, 2048, 24576');
+console.log('Fake GPU 1, 12, 1024, 24576');
+console.log('Fake GPU 2, 40, Infinity, 24576');
+`)
 }
 
 /**
@@ -510,19 +496,12 @@ async function stubFakeSshWithMalformedGpuRow(): Promise<void> {
  * (#236): `Number('')` is `0`, so `gpu0, , ,` used to store a plausible 0% /
  * 0 MiB card. Only the row with real numbers may land.
  */
-async function stubFakeSshWithEmptyGpuFields(): Promise<void> {
-  const binDir = await mkdtemp(join(tmpdir(), 'mimir-fake-ssh-gpu-empty-'))
-  const script = [
-    '#!/bin/bash',
-    'echo "Fake GPU 0, , ,"',
-    'echo "Fake GPU 1, 55, , 24576"',
-    'echo "Fake GPU 2, 8, 512, 24576"',
-    'exit 0',
-    '',
-  ].join('\n')
-  await writeFile(join(binDir, 'ssh'), script)
-  await chmod(join(binDir, 'ssh'), 0o755)
-  vi.stubEnv('PATH', `${binDir}:${process.env.PATH ?? ''}`)
+function stubFakeSshWithEmptyGpuFields(): void {
+  registerProcessFixture('ssh', `
+console.log('Fake GPU 0, , ,');
+console.log('Fake GPU 1, 55, , 24576');
+console.log('Fake GPU 2, 8, 512, 24576');
+`)
 }
 
 const ARXIV_FEED = `<?xml version="1.0" encoding="UTF-8"?>

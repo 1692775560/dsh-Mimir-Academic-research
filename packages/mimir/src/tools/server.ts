@@ -122,11 +122,13 @@ export function createServerCheckTool(getResearch: ResearchServiceResolver): Too
 export function createServerSubmitJobTool(getResearch: ResearchServiceResolver): ToolDefinition {
   return defineTool({
     name: 'server_submit_job',
-    description: 'Queue one ssh command on a remembered server (its login shell runs the command). Non-blocking: returns the queued job record (id, server_id, command, status "queued") once durable; poll server_list_jobs for the flips to running, then succeeded/failed. A non-empty command up to 4000 characters is required; the server must name an ssh login user; an optional experiment_id links the run and flips that experiment record to running on submit, then to success/failed when the job settles. Rejections (server-not-found, invalid-input, experiment-not-found) return as a failure, not an error.',
+    description: 'Queue one ssh command on a remembered server and poll server_list_jobs for its status. The server must name an SSH login user. Optional workdir sets the remote working directory. Set project_id and workdir to capture metrics.jsonl after a successful run. Optional experiment_id links the run to an existing experiment.',
     parameters: {
       server_id: { type: 'string', required: true, description: 'Id of a remembered ssh-capable server (see server_list).' },
       command: { type: 'string', required: true, description: 'The remote command line, executed by the server\'s login shell; at most 4000 characters.' },
       experiment_id: { type: 'string', description: 'Optional wiki experiment record to link and write the settle outcome back to.' },
+      project_id: { type: 'string', description: 'Optional wiki project for automatic metrics capture.' },
+      workdir: { type: 'string', description: 'Optional absolute directory on the remote server where the command runs and writes metrics.jsonl.' },
     },
     output: { schema: { type: 'json' }, render },
     async execute(args) {
@@ -134,6 +136,8 @@ export function createServerSubmitJobTool(getResearch: ResearchServiceResolver):
         serverId: args.server_id,
         command: args.command,
         ...(args.experiment_id === undefined ? {} : { experimentId: args.experiment_id }),
+        ...(args.project_id === undefined ? {} : { projectId: args.project_id }),
+        ...(args.workdir === undefined ? {} : { workdir: args.workdir }),
       })))
     },
   })

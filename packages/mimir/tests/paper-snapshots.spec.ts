@@ -5,17 +5,19 @@
  * and the Remote surface — listing, reading, and reverting under
  * `savePaperSource`'s optimistic-concurrency semantics, with path-escape
  * guards on both the project id and the snapshot id. Real memory-backed
- * domain, real temp workspace, a fake latexmk executable — no mocks.
+ * domain, real temp workspace, and a portable latexmk process fixture.
  */
 
-import { chmod, mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { Context } from '@deepseek-ai/cordis'
 import Storage, { storageBackendServiceKey } from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
+import { registerProcessFixture } from './helpers/process-fixture.ts'
 import { researchWikiDomainSpec } from '../src/store.ts'
 import { ResearchService } from '../src/service.ts'
 import {
@@ -23,6 +25,8 @@ import {
   resolveSnapshotsRoot,
 } from '../src/paper-snapshots.ts'
 import type { ProjectRecord } from '../src/types.ts'
+
+vi.mock('@deepseek-ai/dsh-atomic-write', { spy: true })
 
 /** Boot a service over a memory-backed domain and a fresh temp workspace. */
 async function harness(engine: string, existingWorkspace?: string) {
@@ -69,16 +73,11 @@ async function scaffoldPaper(workspaceDir: string): Promise<void> {
  * Write a fake latexmk executable: the success variant "produces" main.pdf
  * and exits 0; the failure variant exits 1.
  */
-async function fakeLatexmk(dir: string, succeed: boolean): Promise<string> {
-  const binDir = join(dir, 'bin')
-  await mkdir(binDir, { recursive: true })
-  const executable = join(binDir, 'latexmk')
+function fakeLatexmk(dir: string, succeed: boolean): string {
   const script = succeed
-    ? '#!/bin/sh\nprintf %s fake-pdf > main.pdf\nexit 0\n'
-    : '#!/bin/sh\necho "compilation failed"\nexit 1\n'
-  await writeFile(executable, script, 'utf8')
-  await chmod(executable, 0o755)
-  return executable
+    ? "require('node:fs').writeFileSync('main.pdf', 'fake-pdf')"
+    : "console.error('compilation failed'); process.exitCode = 1;"
+  return registerProcessFixture(join(dir, 'latexmk'), script)
 }
 
 /** Distinct capture instants a second apart, for deterministic id ordering. */
@@ -181,18 +180,49 @@ describe('capturePaperSnapshot', () => {
 })
 
 describe('ResearchService paper snapshots', () => {
-  // These drive a compile through a fake latexmk written as a POSIX shell
-  // fixture; Windows cannot exec it (EFTYPE). The compile orchestration is
-  // covered on POSIX by these and the latex-engine suites.
-  const canFakeLatexmk = process.platform !== 'win32'
+  it('rolls back completed snapshot writes when a later file fails', async () => {
+    const { domain, service, workspaceDir: dir } = await harness('auto')
+    workspaceDir = dir
+    await domain.table('projects').put(PROJECT.id, PROJECT)
+    await scaffoldPaper(workspaceDir)
+    const paperDir = join(workspaceDir, 'paper')
+    const entry = join(paperDir, 'main.tex')
+    const first = join(paperDir, 'appendix.tex')
+    const bib = join(paperDir, 'references.bib')
+    const failureTarget = await realpath(join(paperDir, 'sections', 'intro.tex'))
+    await writeFile(first, 'captured appendix')
+    const snapshot = await capturePaperSnapshot(join(workspaceDir, 'snapshots', PROJECT.id), paperDir)
+    if (snapshot === undefined) throw new Error('failed to capture test snapshot')
+    await writeFile(entry, 'current draft')
+    await writeFile(first, 'current appendix')
+    await rm(bib)
+
+    const actual = await vi.importActual<typeof import('@deepseek-ai/dsh-atomic-write')>('@deepseek-ai/dsh-atomic-write')
+    const writer = vi.mocked(writeFileAtomic)
+    writer.mockImplementation(async (target, contents, options) => {
+      if (target === failureTarget) throw new Error('injected snapshot write failure')
+      return await actual.writeFileAtomic(target, contents, options)
+    })
+    try {
+      await expect(service.revertPaperSnapshot({
+        projectId: PROJECT.id, id: snapshot.id, baseMtimeMs: (await stat(entry)).mtimeMs,
+      })).rejects.toThrow('injected snapshot write failure')
+    } finally {
+      writer.mockRestore()
+    }
+    expect(await readFile(entry, 'utf8')).toBe('current draft')
+    expect(await readFile(first, 'utf8')).toBe('current appendix')
+    await expect(stat(bib)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   let workspaceDir: string
 
   afterEach(async () => {
     await rm(workspaceDir, { recursive: true, force: true })
   })
 
-  it.skipIf(!canFakeLatexmk)('captures a snapshot after a successful compile, never after a failure', async () => {
-    const engine = await fakeLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')), true)
+  it('captures a snapshot after a successful compile, never after a failure', async () => {
+    const engine = fakeLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')), true)
     const env = await harness(engine)
     workspaceDir = env.workspaceDir
     await env.domain.table('projects').put(PROJECT.id, PROJECT)
@@ -210,7 +240,7 @@ describe('ResearchService paper snapshots', () => {
     expect(snapshot.ok && snapshot.value.files.find(file => file.path === 'main.tex')?.content).toBe(MAIN_TEX)
 
     // A failing compile captures nothing.
-    const failEngine = await fakeLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')), false)
+    const failEngine = fakeLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')), false)
     const failing = await harness(failEngine, workspaceDir)
     await failing.domain.table('projects').put(PROJECT.id, PROJECT)
     await writeFile(join(workspaceDir, 'paper', 'main.tex'), `${MAIN_TEX}\\broken\n`, 'utf8')
@@ -220,8 +250,8 @@ describe('ResearchService paper snapshots', () => {
     expect(after.ok && after.value.snapshots).toHaveLength(1)
   })
 
-  it.skipIf(!canFakeLatexmk)('reverts a snapshot under optimistic concurrency', async () => {
-    const engine = await fakeLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')), true)
+  it('reverts a snapshot under optimistic concurrency', async () => {
+    const engine = fakeLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')), true)
     const env = await harness(engine)
     workspaceDir = env.workspaceDir
     await env.domain.table('projects').put(PROJECT.id, PROJECT)
@@ -259,8 +289,8 @@ describe('ResearchService paper snapshots', () => {
     }
   })
 
-  it.skipIf(!canFakeLatexmk)('recreates a file the snapshot carries but the paper lost', async () => {
-    const engine = await fakeLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')), true)
+  it('recreates a file the snapshot carries but the paper lost', async () => {
+    const engine = fakeLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')), true)
     const env = await harness(engine)
     workspaceDir = env.workspaceDir
     await env.domain.table('projects').put(PROJECT.id, PROJECT)
@@ -278,7 +308,7 @@ describe('ResearchService paper snapshots', () => {
   })
 
   it('rejects unknown projects, escaping project ids, and bad snapshot ids', async () => {
-    const engine = await fakeLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')), true)
+    const engine = fakeLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')), true)
     const env = await harness(engine)
     workspaceDir = env.workspaceDir
     await env.domain.table('projects').put(PROJECT.id, PROJECT)
@@ -298,15 +328,14 @@ describe('ResearchService paper snapshots', () => {
 })
 
 describe('snapshot revert with a persisted entry file (#249)', () => {
-  const canFakeLatexmk = process.platform !== 'win32'
   let workspaceDir: string
 
   afterEach(async () => {
     await rm(workspaceDir, { recursive: true, force: true })
   })
 
-  it.skipIf(!canFakeLatexmk)('anchors the optimistic-concurrency base on the persisted entry file', async () => {
-    const engine = await fakeLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')), true)
+  it('anchors the optimistic-concurrency base on the persisted entry file', async () => {
+    const engine = fakeLatexmk(await mkdtemp(join(tmpdir(), 'mimir-fake-bin-')), true)
     const env = await harness(engine)
     workspaceDir = env.workspaceDir
     await env.domain.table('projects').put(PROJECT.id, { ...PROJECT, entryFile: 'thesis.tex' })

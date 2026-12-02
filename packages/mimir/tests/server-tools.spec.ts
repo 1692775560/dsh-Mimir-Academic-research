@@ -6,19 +6,20 @@
  * service suites; here we pin the tool surface — argument mapping (snake_case
  * → camelCase), failure shaping (a rejected Remote call is returned as a
  * business failure, not thrown), and that a job the tools submit is the very
- * job `server_list_jobs` observes settling. The fake-`ssh` PATH shim is
- * reused from the ssh-jobs harness so no real ssh runs.
+ * job `server_list_jobs` observes settling. Uses the shared local SSH
+ * child-process fixture.
  */
 
-import { chmod, mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi, afterEach } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import Storage, { storageBackendServiceKey } from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
+import { registerJobFixture } from './helpers/process-fixture.ts'
 import { researchWikiDomainSpec } from '../src/store.ts'
 import {
   createServerCheckTool,
@@ -74,24 +75,11 @@ async function saveServer(service: ResearchService, input = SERVER_INPUT): Promi
 }
 
 /**
- * Shim a fake `ssh` onto PATH: echoes its remote command (its last argument)
+ * Register a portable SSH child fixture: echoes its remote command (its last argument)
  * to stdout and settles; `mimir-slow` sleeps briefly, `mimir-fail` exits 3.
  */
-async function stubFakeSsh(): Promise<void> {
-  const binDir = await mkdtemp(join(tmpdir(), 'mimir-fake-ssh-'))
-  const script = [
-    '#!/bin/bash',
-    'while [ $# -gt 1 ]; do shift; done',
-    'echo "fake-ssh stdout: $1"',
-    'echo "fake-ssh stderr line" >&2',
-    'case "$1" in *mimir-fail*) exit 3 ;; esac',
-    'case "$1" in *mimir-slow*) sleep 0.5 ;; esac',
-    'exit 0',
-    '',
-  ].join('\n')
-  await writeFile(join(binDir, 'ssh'), script)
-  await chmod(join(binDir, 'ssh'), 0o755)
-  vi.stubEnv('PATH', `${binDir}:${process.env.PATH ?? ''}`)
+function stubFakeSsh(): void {
+  registerJobFixture()
 }
 
 /** Poll server_list_jobs until one job reaches a terminal status. */
@@ -108,8 +96,6 @@ async function settleJob(
   }
   throw new Error(`job ${id} did not settle`)
 }
-
-afterEach(() => { vi.unstubAllEnvs() })
 
 describe('server_list', () => {
   it('lists the saved servers, most recently updated first', async () => {
@@ -146,9 +132,26 @@ describe('server_check', () => {
 })
 
 describe('server_submit_job / server_list_jobs', () => {
+  it('passes the project and workdir from the tool into the SSH job', async () => {
+    const { domain, service, serverSubmit, serverListJobs } = await harness()
+    stubFakeSsh()
+    const server = await saveServer(service)
+    await domain.table('projects').put('training', {
+      id: 'training', title: 'Training', stage: 'writing',
+      updatedAt: '2026-08-20T00:00:00.000Z', artifacts: [], reviewRounds: 0,
+    })
+    const submitted = await serverSubmit.execute({
+      server_id: server.id, command: 'python train.py',
+      project_id: 'training', workdir: '/home/ops/run',
+    }, NO_EXEC) as { job: JobRecord }
+    expect(submitted.job).toMatchObject({ projectId: 'training', workdir: '/home/ops/run' })
+    const settled = await settleJob(serverListJobs, submitted.job.id)
+    expect(settled.stdoutTail).toContain("cd -- '/home/ops/run' && python train.py")
+  })
+
   it('maps snake_case args, returns the queued record, and the job settles to succeeded', async () => {
     const { domain, service, serverSubmit, serverListJobs } = await harness()
-    await stubFakeSsh()
+    stubFakeSsh()
     const server = await saveServer(service)
 
     const submitted = await serverSubmit.execute(
@@ -167,7 +170,7 @@ describe('server_submit_job / server_list_jobs', () => {
 
   it('returns submit rejections as failures and lists by server', async () => {
     const { service, serverSubmit, serverListJobs } = await harness()
-    await stubFakeSsh()
+    stubFakeSsh()
     const server = await saveServer(service)
 
     await expect(serverSubmit.execute({ server_id: 'srv-missing', command: 'hostname' }, NO_EXEC))
@@ -187,7 +190,7 @@ describe('server_submit_job / server_list_jobs', () => {
 
   it('forwards a linked experiment_id through to the job record', async () => {
     const { domain, service, serverSubmit } = await harness()
-    await stubFakeSsh()
+    stubFakeSsh()
     const server = await saveServer(service)
     await domain.table('experiments').put('exp-1', {
       id: 'exp-1', projectId: 'p1', name: 'baseline', status: 'failed',
