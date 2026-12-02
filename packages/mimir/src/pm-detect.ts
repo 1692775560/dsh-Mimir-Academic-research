@@ -12,7 +12,7 @@
  *    reported as unknown, not guessed. The PATH probe is a plain file scan,
  *    not a spawn: `execFile('pnpm')` cannot run the `.cmd` shims npm/pnpm
  *    install on Windows (and would execute the binary just to learn it
- *    exists). Windows PATHs may be probed with `:` or `;` separators.
+ *    exists).
  * @module dsh-mimir/src/pm-detect
  */
 
@@ -49,12 +49,8 @@ export function detectPackageManagerFromPath(env: NodeJS.ProcessEnv = process.en
  * package managers are `.cmd`/`.exe` shims a bare `execFile` cannot launch).
  */
 function commandOnPath(command: string, env: NodeJS.ProcessEnv): boolean {
-  // Windows shims carry extensions, and test/CI PATH fixtures written with a
-  // POSIX separator must still probe there; POSIX directories may contain the
-  // other separator only pathologically, so accept both on Windows only.
-  const separators = process.platform === 'win32' ? /[;:]/ : delimiter
   const extensions = process.platform === 'win32' ? ['', '.cmd', '.exe', '.bat'] : ['']
-  for (const dir of (env.PATH ?? '').split(separators)) {
+  for (const dir of (env.PATH ?? '').split(delimiter)) {
     if (dir.trim().length === 0) continue
     for (const ext of extensions) {
       if (existsSync(join(dir, `${command}${ext}`))) return true

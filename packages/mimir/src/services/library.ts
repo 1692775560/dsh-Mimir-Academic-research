@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { fetchArxivPdf, fetchArxivSearch, isValidArxivId, paperPdfFileName } from '../tools/arxiv.ts'
 import { fetchWebSearch } from '../tools/web-search.ts'
 import type { WebSearchRunner } from '../tools/web-search.ts'
-import { detectPackageManager, installCommandFor } from '../pm-detect.ts'
+import { detectPackageManagerFromPath, installCommandFor } from '../pm-detect.ts'
 import { emitEvent, PANEL_ACTOR } from '../ledger.ts'
 import { entryFromPaper, serializeBibtex } from '../bibtex.ts'
 import type { ResearchWikiDomain } from '../store.ts'
@@ -241,7 +241,7 @@ export async function searchWeb(
 ): Promise<ResearchSearchWebResult> {
   const search = deps.search
   if (search === undefined) {
-    const command = installCommandFor(detectPackageManager())
+    const command = installCommandFor(detectPackageManagerFromPath())
     return rejected({
       code: 'operation-failed',
       message: `Web search is not configured: install the digdig CLI with ${command}, then set the plugin's search.command to 'dg' (or leave it 'auto') and run dg init against a self-hosted SearXNG.`,
