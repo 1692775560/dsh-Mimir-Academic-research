@@ -124,6 +124,21 @@ describe('importProject', () => {
     expect(domain.table('projects').get(second.projectId)?.id).toBe(second.projectId)
   })
 
+  it('copies concurrent same-name projects into distinct directories', async () => {
+    const { domain, workspaceDir } = await harness()
+    const texts = Array.from({ length: 5 }, (_, index) => MAIN_TEX + '\n% source ' + String(index))
+    const sources = await Promise.all(texts.map(text => fakeLatexProject('same-paper', text)))
+    const results = await Promise.all(sources.map(async path => imported(
+      await importProject({ workspaceDir, domain }, { path }),
+    )))
+
+    expect(new Set(results.map(result => result.paperDir)).size).toBe(sources.length)
+    await Promise.all(results.map(async (result, index) => {
+      expect(domain.table('projects').get(result.projectId)?.paperDir).toBe(result.paperDir)
+      expect(await readFile(join(workspaceDir, result.paperDir, 'main.tex'), 'utf8')).toBe(texts[index])
+    }))
+  })
+
   it('prefers an explicit title over the tex title, and the directory name over nothing', async () => {
     const { domain, workspaceDir } = await harness()
     const explicit = await fakeLatexProject('one', MAIN_TEX)
